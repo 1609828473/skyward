@@ -9,11 +9,6 @@ on:
     branches: ["**"]
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      device:
-        description: The codename of the one device to build for; every device when empty
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -41,7 +36,8 @@ jobs:
         run: cargo ndk -t arm64-v8a --platform 30 clippy --locked -p skyward -p skyward-install -p skyward-systems -p skyward-system-init -- -D warnings
 
   tools:
-    name: Build the recovery service and the packer
+    name: Build and pack Xiaomi 15 (dada)
+    needs: check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -77,50 +73,14 @@ jobs:
           cp tools/omapi-bridge/out/omapi-bridge release-tools/omapi-helper
           cp target/system-init/aarch64-linux-android/release/system-init release-tools/
           cp tools/bash/out/bash release-tools/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tools
-          path: release-tools/
-          if-no-files-found: error
-          retention-days: 1
-
-  devices:
-    name: List the devices
-    runs-on: ubuntu-24.04
-    outputs:
-      devices: ${{ steps.list.outputs.devices }}
-    steps:
-      - uses: actions/checkout@v7
-      - id: list
-        env:
-          DEVICE: ${{ inputs.device }}
+      - name: Use tools built on this runner
         run: |
-          if [ -n "$DEVICE" ]; then
-            test -f "devices/$DEVICE.toml"
-            echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
-          else
-            echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
-          fi
-
-  recovery:
-    name: Recovery for ${{ matrix.device }}
-    needs: [tools, devices]
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        device: ${{ fromJSON(needs.devices.outputs.devices) }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
-        with:
-          name: tools
-          path: tools
-      - name: Make the tools runnable
-        run: chmod +x tools/skyward tools/skyward-pack tools/omapi-helper
+          mkdir -p tools
+          cp release-tools/* tools/
+          chmod +x tools/skyward tools/skyward-pack tools/omapi-helper tools/system-init tools/bash
       - name: Read the stock build the recovery is made on
         id: stock
-        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
+        run: tools/skyward-pack stock --config "devices/dada.toml" >> "$GITHUB_OUTPUT"
       - name: Restore the stock recovery
         id: cache
         uses: actions/cache@v6
@@ -131,7 +91,7 @@ jobs:
       # which is several gigabytes in all.
       - name: Take the recovery partition out of the stock package
         if: steps.cache.outputs.cache-hit != 'true'
-        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
+        run: tools/skyward-pack stock --config "devices/dada.toml" --out stock/recovery.img
       - name: Check the stock recovery
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
@@ -139,7 +99,7 @@ jobs:
       - name: Pack the recovery
         id: pack
         env:
-          DEVICE: ${{ matrix.device }}
+          DEVICE: dada
           STOCK: ${{ steps.stock.outputs.version }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
@@ -159,47 +119,10 @@ jobs:
           NAME: ${{ steps.pack.outputs.name }}
         run: zip -9 "$NAME.zip" "$NAME.img"
       # The artifact takes the zip's name.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
+          name: ${{ steps.pack.outputs.name }}
           path: out/${{ steps.pack.outputs.name }}.zip
-          archive: false
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: Publish the release
-    if: github.ref_type == 'tag'
-    needs: [check, recovery]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      # The devices' configurations say which phone each zip is for.
-      - uses: actions/checkout@v7
-      # Each artifact is a zip, which the download keeps whole under its
-      # name, as it is handed out.
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: skyward-*
-          path: images
-          merge-multiple: true
-          skip-decompress: true
-      - name: Sum the zips
-        working-directory: images
-        run: sha256sum -- *.zip > SHA256SUMS
-      # Each zip shows on the release as the phone it is for, its model and
-      # then its codename, which is how people look for theirs; a device
-      # whose zip is missing stops the release.
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          zips=()
-          for config in devices/*.toml; do
-            device=$(basename "$config" .toml)
-            model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
-            zip=$(ls images/skyward-"$GITHUB_REF_NAME"-"$device"-*.zip)
-            zips+=("$zip#$model ($device)")
-          done
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS
