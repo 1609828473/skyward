@@ -97,6 +97,10 @@ pub enum Screen {
     /// Skyward's newest release, and updating to it: its build for the
     /// phone downloaded and written into the recovery partitions.
     SkywardUpdate,
+    /// The Root modules under the data partition, each with its switch.
+    Modules,
+    /// One of them: what it says of itself, and its switch.
+    ModuleDetail,
     /// Skyward's own licence.
     License,
     /// The interface typeface and the terms it is used under.
@@ -800,6 +804,25 @@ pub struct MountRow {
     pub holders: Vec<String>,
 }
 
+/// A Root module under `/data/adb/modules`, as the module page reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleRow {
+    /// The directory it keeps its files in, which is the name it is known by
+    /// on the phone.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    /// What the module says of itself in its `module.prop`.
+    pub description: String,
+    /// Whether the module stands as on: its `disable` file is what says
+    /// otherwise.
+    pub enabled: bool,
+    /// Whether an update for it waits in `modules_update`, which goes in
+    /// with the next start.
+    pub staged: bool,
+}
+
 /// A mount or unmount the runtime could not carry out. The mount page says
 /// so until the next try, or until it is left.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1309,6 +1332,12 @@ pub enum Action {
     LeaveNetwork,
     /// Look for the networks in range again.
     Rescan,
+    /// Turn the module at this place in the list on or off.
+    ModuleToggle(usize),
+    /// Open the page of the module at this place in the list.
+    ModuleDetail(usize),
+    /// Read the modules under the data partition again.
+    RefreshModules,
     /// Open the page that adds a network by hand.
     AddNetwork,
     /// Type into this field of the page that adds a network.
@@ -1677,6 +1706,12 @@ pub struct State {
     /// The mount page's partitions, as the runtime last read them, or why
     /// it could not.
     pub mounts: Result<Vec<MountRow>, String>,
+    /// The Root modules under `/data/adb/modules`, and why there are none.
+    pub modules: Result<Vec<ModuleRow>, String>,
+    /// The module the detail page shows, by its place in [`modules`].
+    pub selected_module: usize,
+    /// A module switch that could not be changed: what it said.
+    pub module_failure: Option<String>,
     pub mount_failure: Option<MountFailure>,
     /// Which of [`BACKUP_PARTS`] a backup takes.
     pub backup: [bool; 4],
@@ -1851,6 +1886,9 @@ impl Default for State {
             remembered: None,
             reflash: None,
             mounts: Ok(Vec::new()),
+            modules: Ok(Vec::new()),
+            selected_module: 0,
+            module_failure: None,
             mount_failure: None,
             backup: [true, true, false, true],
             backup_to: Place::Storage,
@@ -2090,6 +2128,8 @@ pub enum Effect {
     /// update to be agreed to.
     Cancel,
     /// Read the slot's partitions for the mount page, which has just opened.
+    ListModules,
+    ToggleModule { id: String, enable: bool },
     ReadMounts,
     /// Read what the boot control holds of the slots, telling it with
     /// [`App::set_boot_slots`].
@@ -3952,6 +3992,23 @@ impl App {
 
     /// How renaming the entry the file page shows went: done, the folder
     /// comes back with the entry under its new name; refused, why.
+    /// The modules under /data/adb/modules, and why there are none.
+    pub fn set_modules(&mut self, modules: Result<Vec<ModuleRow>, String>) {
+        self.state.modules = modules;
+        self.refresh();
+    }
+
+    /// A module's switch was changed, or why it was not.
+    pub fn module_toggled(&mut self, outcome: Result<(), String>, now: u64) {
+        match outcome {
+            Ok(()) => {
+                self.state.module_failure = None;
+                self.say(self.state.lang.pick(["已保存，重启系统后生效", "已儲存，重啟系統後生效", "Saved; takes effect after reboot"]), now);
+            }
+            Err(why) => self.state.module_failure = Some(why),
+        }
+        self.refresh();
+    }
     pub fn renamed(&mut self, outcome: Result<(), RenameRefused>, now: u64) {
         match outcome {
             Ok(()) => {
@@ -5477,6 +5534,7 @@ impl App {
     /// how it learns which control a user's screen lock is answered with.
     fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
         match s {
+            Screen::Modules => vec![Effect::ListModules],
             Screen::Mount => vec![Effect::ReadMounts],
             Screen::Filesystems => vec![Effect::ReadFilesystems],
             Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
@@ -5624,6 +5682,22 @@ impl App {
                 if switch == Switch::RememberPassword && !now_on {
                     return vec![Effect::RememberPassword(None)];
                 }
+            }
+            Action::ModuleToggle(i) => {
+                let Some(m) = self.state.modules.as_ref().ok().and_then(|m| m.get(i)) else { return Vec::new() };
+                if m.staged {
+                    self.say(self.state.lang.pick(["已更新，下次启动生效", "已更新，下次啟動生效", "Already updated; it takes effect at the next start"]), now);
+                    return Vec::new();
+                }
+                return vec![Effect::ToggleModule { id: m.id.clone(), enable: !m.enabled }];
+            }
+            Action::ModuleDetail(i) => {
+                self.state.selected_module = i;
+                self.open(Screen::ModuleDetail);
+            }
+            Action::RefreshModules => {
+                self.state.module_failure = None;
+                return vec![Effect::ListModules];
             }
             Action::MountToggle(i) => {
                 if self.state.mount_failure.take().is_some() {
