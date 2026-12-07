@@ -1,5 +1,5 @@
 //! Offline tools adapted from chen2940/Skyward_rapheal R6 (GPL-3.0-or-later).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timers {
     pub now: u64,
     pub clock: String,
@@ -140,4 +140,3 @@ fn format_value(value: f64) -> String {
     if text.ends_with('.') { text.pop(); }
     if text == "-0" { "0".into() } else { text }
 }
-
