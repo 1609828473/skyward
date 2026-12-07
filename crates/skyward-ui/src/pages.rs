@@ -4322,6 +4322,59 @@ pub fn unhandled(cx: &Ctx) -> Frame {
     Frame { back: false, ..Frame::new(t, c, out, l.pick(["无法处理该请求", "無法處理這項要求", "Can't handle the request"]), top) }
 }
 
+/// Optional offline utilities; the original file manager remains in Advanced.
+pub fn offline_tools(cx: &Ctx) -> Frame {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let list = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.pick(["时钟、秒表与倒计时", "時鐘、碼錶與倒數計時", "Clock and timers"])),
+        Row::new(l.pick(["计算器", "計算機", "Calculator"])),
+    ]);
+    Frame::new(t, c, hits(&list.rows, &[Action::Open(Screen::ToolClock), Action::Open(Screen::ToolCalculator)]), l.pick(["工具软件", "工具軟體", "Offline tools"]), top)
+}
+
+pub fn tool_clock(cx: &Ctx) -> Frame {
+    let (t, f, l, timers) = (cx.t, cx.f, cx.state.lang, &cx.state.tool_timers);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let sw = crate::offline_tools::duration(timers.stopwatch());
+    let cd = crate::offline_tools::duration(timers.countdown());
+    let list = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.pick(["当前时间", "目前時間", "Local time"])).subtitle(&timers.clock).trail(Trail::None),
+        Row::new(l.pick(["秒表", "碼錶", "Stopwatch"])).subtitle(&sw).trail(Trail::None),
+        Row::new(l.pick(["开始／暂停秒表", "開始／暫停碼錶", "Start / pause stopwatch"])),
+        Row::new(l.pick(["重置秒表", "重設碼錶", "Reset stopwatch"])),
+        Row::new(l.pick(["倒计时", "倒數計時", "Countdown"])).subtitle(&cd).trail(Trail::None),
+        Row::new(l.pick(["增加一分钟", "增加一分鐘", "Add one minute"])),
+        Row::new(l.pick(["减少一分钟", "減少一分鐘", "Subtract one minute"])),
+        Row::new(l.pick(["开始／暂停倒计时", "開始／暫停倒數計時", "Start / pause countdown"])),
+        Row::new(l.pick(["重置倒计时", "重設倒數計時", "Reset countdown"])),
+    ]);
+    let out = [ (2,0), (3,1), (5,4), (6,5), (7,2), (8,3) ].into_iter().map(|(i,key)| Hit { rect: list.rows[i], action: Action::ToolTimer(key) }).collect();
+    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(["计时仅在本次 Recovery 会话保留；不作为关屏唤醒闹钟。", "計時僅在本次 Recovery 工作階段保留；不作為關屏喚醒鬧鐘。", "Timers last for this recovery session; not a screen-off wake alarm."]));
+    Frame::new(t, fit(c,t,y), out, l.pick(["时钟", "時鐘", "Clock"]), top)
+}
+
+pub fn tool_calculator(cx: &Ctx) -> Frame {
+    use crate::offline_tools::CalcKey as K;
+    let (t,f,l,calc) = (cx.t,cx.f,cx.state.lang,&cx.state.tool_calc);
+    let mut c = long_page(cx);
+    let top=t.m.content_top;
+    let expression=calc.expression();
+    let display=widgets::list(&mut c,t,f,top,&[Row::new(calc.display()).subtitle(&expression).trail(Trail::None)]);
+    let keys=[("7",K::Digit(7)),("8",K::Digit(8)),("9",K::Digit(9)),("÷",K::Divide),("4",K::Digit(4)),("5",K::Digit(5)),("6",K::Digit(6)),("×",K::Multiply),("1",K::Digit(1)),("2",K::Digit(2)),("3",K::Digit(3)),("−",K::Subtract),("0",K::Digit(0)),(".",K::Decimal),("=",K::Equals),("+",K::Add),("AC",K::Clear),("⌫",K::Backspace),("±",K::Sign),("%",K::Percent)];
+    let mut y=display.bottom;
+    let mut out=Vec::new();
+    for group in keys.chunks(4) {
+        let rows:Vec<Row>=group.iter().map(|(label,_)|Row::new(label).trail(Trail::None)).collect();
+        let list=widgets::list(&mut c,t,f,y+t.m.card_gap,&rows);
+        out.extend(list.rows.iter().zip(group).map(|(&rect,(_,key))|Hit {rect,action:Action::ToolCalc(*key)}));
+        y=list.bottom;
+    }
+    Frame::new(t,fit(c,t,y),out,l.pick(["计算器", "計算機", "Calculator"]),top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4399,57 +4452,4 @@ mod tests {
         assert_eq!(capitalized(Lang::En, "empties the data partition"), "Empties the data partition");
         assert_eq!(capitalized(Lang::Hans, "清空 data 分区"), "清空 data 分区");
     }
-}
-
-/// Optional offline utilities; the original file manager remains in Advanced.
-pub fn offline_tools(cx: &Ctx) -> Frame {
-    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
-    let mut c = page(cx);
-    let top = t.m.content_top;
-    let list = widgets::list(&mut c, t, f, top, &[
-        Row::new(l.pick(["时钟、秒表与倒计时", "時鐘、碼錶與倒數計時", "Clock and timers"])),
-        Row::new(l.pick(["计算器", "計算機", "Calculator"])),
-    ]);
-    Frame::new(t, c, hits(&list.rows, &[Action::Open(Screen::ToolClock), Action::Open(Screen::ToolCalculator)]), l.pick(["工具软件", "工具軟體", "Offline tools"]), top)
-}
-
-pub fn tool_clock(cx: &Ctx) -> Frame {
-    let (t, f, l, timers) = (cx.t, cx.f, cx.state.lang, &cx.state.tool_timers);
-    let mut c = long_page(cx);
-    let top = t.m.content_top;
-    let sw = crate::offline_tools::duration(timers.stopwatch());
-    let cd = crate::offline_tools::duration(timers.countdown());
-    let list = widgets::list(&mut c, t, f, top, &[
-        Row::new(l.pick(["当前时间", "目前時間", "Local time"])).subtitle(&timers.clock).trail(Trail::None),
-        Row::new(l.pick(["秒表", "碼錶", "Stopwatch"])).subtitle(&sw).trail(Trail::None),
-        Row::new(l.pick(["开始／暂停秒表", "開始／暫停碼錶", "Start / pause stopwatch"])),
-        Row::new(l.pick(["重置秒表", "重設碼錶", "Reset stopwatch"])),
-        Row::new(l.pick(["倒计时", "倒數計時", "Countdown"])).subtitle(&cd).trail(Trail::None),
-        Row::new(l.pick(["增加一分钟", "增加一分鐘", "Add one minute"])),
-        Row::new(l.pick(["减少一分钟", "減少一分鐘", "Subtract one minute"])),
-        Row::new(l.pick(["开始／暂停倒计时", "開始／暫停倒數計時", "Start / pause countdown"])),
-        Row::new(l.pick(["重置倒计时", "重設倒數計時", "Reset countdown"])),
-    ]);
-    let out = [ (2,0), (3,1), (5,4), (6,5), (7,2), (8,3) ].into_iter().map(|(i,key)| Hit { rect: list.rows[i], action: Action::ToolTimer(key) }).collect();
-    let y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(["计时仅在本次 Recovery 会话保留；不作为关屏唤醒闹钟。", "計時僅在本次 Recovery 工作階段保留；不作為關屏喚醒鬧鐘。", "Timers last for this recovery session; not a screen-off wake alarm."]));
-    Frame::new(t, fit(c,t,y), out, l.pick(["时钟", "時鐘", "Clock"]), top)
-}
-
-pub fn tool_calculator(cx: &Ctx) -> Frame {
-    use crate::offline_tools::CalcKey as K;
-    let (t,f,l,calc) = (cx.t,cx.f,cx.state.lang,&cx.state.tool_calc);
-    let mut c = long_page(cx);
-    let top=t.m.content_top;
-    let expression=calc.expression();
-    let display=widgets::list(&mut c,t,f,top,&[Row::new(calc.display()).subtitle(&expression).trail(Trail::None)]);
-    let keys=[("7",K::Digit(7)),("8",K::Digit(8)),("9",K::Digit(9)),("÷",K::Divide),("4",K::Digit(4)),("5",K::Digit(5)),("6",K::Digit(6)),("×",K::Multiply),("1",K::Digit(1)),("2",K::Digit(2)),("3",K::Digit(3)),("−",K::Subtract),("0",K::Digit(0)),(".",K::Decimal),("=",K::Equals),("+",K::Add),("AC",K::Clear),("⌫",K::Backspace),("±",K::Sign),("%",K::Percent)];
-    let mut y=display.bottom;
-    let mut out=Vec::new();
-    for group in keys.chunks(4) {
-        let rows:Vec<Row>=group.iter().map(|(label,_)|Row::new(label).trail(Trail::None)).collect();
-        let list=widgets::list(&mut c,t,f,y+t.m.card_gap,&rows);
-        out.extend(list.rows.iter().zip(group).map(|(&rect,(_,key))|Hit {rect,action:Action::ToolCalc(*key)}));
-        y=list.bottom;
-    }
-    Frame::new(t,fit(c,t,y),out,l.pick(["计算器", "計算機", "Calculator"]),top)
 }
