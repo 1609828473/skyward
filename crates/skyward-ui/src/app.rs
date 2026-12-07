@@ -35,6 +35,9 @@ use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
 pub enum Screen {
     Decrypt,
     Home,
+    OfflineTools,
+    ToolClock,
+    ToolCalculator,
     Settings,
     Reboot,
     Wipe,
@@ -1197,6 +1200,8 @@ pub const TIME_ZONES: [(Text, Text, &str); 9] = [
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    ToolTimer(u8),
+    ToolCalc(crate::offline_tools::CalcKey),
     Open(Screen),
     /// Leave the decrypt page for the page it was opened from; the page
     /// the recovery started on, for the home page without keeping it
@@ -1628,6 +1633,8 @@ pub struct AvbStatus {
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
+    pub tool_timers: crate::offline_tools::Timers,
+    pub tool_calc: crate::offline_tools::Calculator,
     /// Outcome of the optional post-install AVB step.
     pub avb_notice: Option<String>,
     /// The language the pages speak.
@@ -1886,6 +1893,8 @@ impl Default for State {
             remembered: None,
             reflash: None,
             mounts: Ok(Vec::new()),
+            tool_timers: crate::offline_tools::Timers::default(),
+            tool_calc: crate::offline_tools::Calculator::default(),
             modules: Ok(Vec::new()),
             selected_module: 0,
             module_failure: None,
@@ -3096,6 +3105,10 @@ impl App {
     /// the bar and its title follow the scroll, and a message past its
     /// deadline goes away.
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
+        let previous = self.state.tool_timers.now / 1000;
+        let finished = self.state.tool_timers.tick(now);
+        if finished { self.say(self.state.lang.pick(["倒计时结束", "倒數計時結束", "Countdown finished"]), now); }
+        if self.screen() == Screen::ToolClock && previous != self.state.tool_timers.now / 1000 { self.refresh(); }
         let mut fx = Vec::new();
         // The key waiting for its partner in a screenshot, left alone long
         // enough, does what it does alone.
@@ -4571,6 +4584,7 @@ impl App {
     /// while a cable has just gone in, both as dark as the content stands
     /// as the panel goes off or comes up.
     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
+        if self.state.tool_timers.clock != clock { self.state.tool_timers.clock = clock.to_string(); if self.screen() == Screen::ToolClock { self.refresh(); } }
         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
         if charge < 1.0 {
             self.compose_page(out, f, info, clock, now);
@@ -5597,6 +5611,8 @@ impl App {
     fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
+            Action::ToolTimer(key) => { self.state.tool_timers.action(key); self.refresh(); }
+            Action::ToolCalc(key) => { self.state.tool_calc.press(key); self.refresh(); }
             Action::Open(s) => {
                 if s == Screen::Search && self.screen() == Screen::Home {
                     // The bar moves up from where it stands unfolded: a
