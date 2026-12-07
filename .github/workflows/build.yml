@@ -77,7 +77,7 @@ jobs:
           cp tools/omapi-bridge/out/omapi-bridge release-tools/omapi-helper
           cp target/system-init/aarch64-linux-android/release/system-init release-tools/
           cp tools/bash/out/bash release-tools/
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
           name: tools
           path: release-tools/
@@ -112,7 +112,7 @@ jobs:
         device: ${{ fromJSON(needs.devices.outputs.devices) }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v4
         with:
           name: tools
           path: tools
