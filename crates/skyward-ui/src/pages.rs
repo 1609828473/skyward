@@ -517,10 +517,6 @@ pub fn screen_off(cx: &Ctx) -> Frame {
     Frame::new(t, c, hits(&times.rows, &picks), l.pick(SCREEN_TIMEOUT), top)
 }
 
-/// Mount manager: the slot's partitions, each with a switch to mount it
-/// read-only or unmount it; one that programs are using says which, and
-/// stays.
-
 /// The Root modules under the data partition: one card of rows, a switch
 /// on each, in the order the module manager the owner knows lists them. The
 /// modules live in `/data/adb/modules`, which the data partition holds when
@@ -621,6 +617,9 @@ pub fn module_detail(cx: &Ctx) -> Frame {
 
 }
 
+/// Mount manager: the slot's partitions, each with a switch to mount it
+/// read-only or unmount it; one that programs are using says which, and
+/// stays.
 pub fn mount(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = long_page(cx);
