@@ -58,6 +58,9 @@ jobs:
         run: cargo build --locked --release -p skyward-pack
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;37.0.0'
+          log-accepted-android-sdk-licenses: false
       - name: Build the OMAPI bridge
         run: |
           sdkmanager "build-tools;37.0.0"
