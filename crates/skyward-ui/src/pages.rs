@@ -4363,7 +4363,7 @@ pub fn tool_calculator(cx: &Ctx) -> Frame {
     let top=t.m.content_top;
     let expression=calc.expression();
     let display=widgets::list(&mut c,t,f,top,&[Row::new(calc.display()).subtitle(&expression).trail(Trail::None)]);
-    let keys=[("7",K::Digit(7)),("8",K::Digit(8)),("9",K::Digit(9)),("÷",K::Divide),("4",K::Digit(4)),("5",K::Digit(5)),("6",K::Digit(6)),("×",K::Multiply),("1",K::Digit(1)),("2",K::Digit(2)),("3",K::Digit(3)),("−",K::Subtract),("0",K::Digit(0)),(".",K::Decimal),("=",K::Equals),("+",K::Add),("AC",K::Clear),("⌫",K::Backspace),("±",K::Sign),("%",K::Percent)];
+    let keys=[("7",K::Digit(7)),("8",K::Digit(8)),("9",K::Digit(9)),("÷",K::Divide),("4",K::Digit(4)),("5",K::Digit(5)),("6",K::Digit(6)),("×",K::Multiply),("1",K::Digit(1)),("2",K::Digit(2)),("3",K::Digit(3)),("−",K::Subtract),("0",K::Digit(0)),(".",K::Decimal),("=",K::Equals),("+",K::Add),("AC",K::Clear),("DEL",K::Backspace),("±",K::Sign),("%",K::Percent)];
     let mut y=display.bottom;
     let mut out=Vec::new();
     for group in keys.chunks(4) {
