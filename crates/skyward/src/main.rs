@@ -1,3 +1,7 @@
+#[cfg(target_os = "android")]
+mod saved_networks;
+#[cfg(target_os = "android")]
+mod wallpaper_store;
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use skyward_config::{ramdisk, DeviceConfig};

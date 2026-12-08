@@ -1311,8 +1311,16 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
         | Work::SwitchSystem { .. }
         | Work::SystemStopped => start,
     };
+    let mut saved_networks: Option<crate::saved_networks::SavedNetworks> = None;
+    let mut pending_network: Option<crate::saved_networks::Record> = None;
+    let mut attempted_networks: Vec<Vec<u8>> = Vec::new();
+    let mut manual_disconnect = false;
     let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
     app.set_screen_corners(cfg.display.corner_radius as f32);
+    match crate::wallpaper_store::load((w, h)) {
+        Ok(image) => app.state.wallpaper = image,
+        Err(error) => { let _ = skyward_sys::kmsg(&format!("wallpaper load failed: {error:#}")); }
+    }
     let mut gesture = match cfg.touch.xiaomi_double_tap.as_ref().map(crate::touch::Gesture::open).transpose() {
         Ok(gesture) => gesture,
         Err(error) => {
@@ -2271,6 +2279,34 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
         }
         if let Some((told, traffic)) = wlan.as_ref().map(wlan::Worker::told) {
             if let Some(w) = told {
+                if app.state.data.storage_open() {
+                    if saved_networks.is_none() {
+                        saved_networks = crate::saved_networks::read().ok();
+                    }
+                    if let Some(joined) = &w.joined {
+                        if matches!(joined.stage, Joining::Connected(_)) {
+                            if let Some(record) = pending_network.take().filter(|record| record.ssid == joined.ssid) {
+                                if app.state.save_networks {
+                                    if let Some(records) = saved_networks.as_mut() {
+                                        if records.save(record).is_ok() && crate::saved_networks::write(records).is_err() {
+                                            let _ = skyward_sys::kmsg("saved WLAN write failed");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if app.state.save_networks && !manual_disconnect && w.power == WlanPower::On && w.joined.is_none() {
+                        if let Some((network, record)) = saved_networks.as_ref().and_then(|records| w.networks.iter().find_map(|network| {
+                            records.networks.iter().find(|record| record.auto_connect && record.ssid == network.ssid
+                                && Some(record.security.as_str()) == crate::saved_networks::security_name(network.security)
+                                && !attempted_networks.contains(&record.ssid)).map(|record| (network, record))
+                        })) {
+                            attempted_networks.push(record.ssid.clone());
+                            if let Some(worker) = &wlan { worker.send(wlan::Command::Join { ssid: network.ssid.clone(), name: network.name.clone(), security: network.security, password: record.password.clone() }); }
+                        }
+                    }
+                }
                 app.set_wlan(w);
             }
             if let Some(t) = traffic {
@@ -2698,6 +2734,10 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                             app.install(cancelled, now);
                         }
                     },
+                    Effect::SetWallpaper(source) => {
+                        let result = crate::wallpaper_store::apply(source.as_deref().map(Path::new), (w, h)).map_err(|error| format!("{error:#}"));
+                        app.wallpaper_applied(result, now);
+                    }
                     Effect::ListModules => app.set_modules(list_modules()),
                     Effect::ToggleModule { id, enable } => {
                         let outcome = toggle_module(&id, enable).map_err(|e| format!("{e:#}"));
@@ -2932,9 +2972,25 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                         wlan_worker(&wlan)?.send(wlan::Command::Scan);
                     }
                     Effect::JoinWlan { ssid, name, security, password } => {
+                        manual_disconnect = false;
+                        pending_network = if app.state.save_networks {
+                            crate::saved_networks::security_name(security).map(|kind| crate::saved_networks::Record {
+                                ssid: ssid.clone(), security: kind.into(), password: password.0.clone(), auto_connect: true,
+                            })
+                        } else { None };
                         wlan_worker(&wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
                     }
-                    Effect::LeaveWlan => wlan_worker(&wlan)?.send(wlan::Command::Leave),
+                    Effect::LeaveWlan => { manual_disconnect = true; pending_network = None; wlan_worker(&wlan)?.send(wlan::Command::Leave); }
+                    Effect::ForgetSavedNetworks => {
+                        pending_network = None; manual_disconnect = true;
+                        if app.state.data.storage_open() {
+                            let empty = crate::saved_networks::SavedNetworks::default();
+                            match crate::saved_networks::write(&empty) {
+                                Ok(()) => { saved_networks = Some(empty); app.wallpaper_applied(Ok(app.state.wallpaper.clone()), now); }
+                                Err(_) => app.wallpaper_applied(Err("Could not forget saved networks".into()), now),
+                            }
+                        } else { app.wallpaper_applied(Err("Unlock storage first".into()), now); }
+                    }
                     // What the installed system is called is the page's to
                     // report when it cannot be read.
                     Effect::CheckUpdate => {
