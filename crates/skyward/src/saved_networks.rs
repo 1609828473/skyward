@@ -74,6 +74,7 @@ impl SavedNetworks {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn forget(&mut self, ssid: &[u8], security: &str) {
         self.networks.retain(|record| record.ssid != ssid || record.security != security);
     }
