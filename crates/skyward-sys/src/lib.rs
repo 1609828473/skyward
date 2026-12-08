@@ -276,3 +276,6 @@ mod tests {
         assert_eq!(yes_or_no(None), None);
     }
 }
+
+#[cfg(target_os = "android")]
+pub mod worker;
