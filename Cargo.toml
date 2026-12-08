@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/skyward",
     "crates/skyward-browser",
+    "crates/skyward-app-records",
     "crates/skyward-config",
     "crates/skyward-binder",
     "crates/skyward-backup",
