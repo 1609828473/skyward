@@ -2258,6 +2258,7 @@ dependencies = [
  "skyward-backup",
  "skyward-binder",
  "skyward-block",
+ "skyward-browser",
  "skyward-config",
  "skyward-crypto",
  "skyward-files",
@@ -2320,6 +2321,21 @@ dependencies = [
  "cpio",
  "libc",
  "lz4_flex",
+ "tempfile",
+]
+
+[[package]]
+name = "skyward-browser"
+version = "0.2.2"
+dependencies = [
+ "anyhow",
+ "hex",
+ "libc",
+ "liblzma",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "skyward-net",
  "tempfile",
 ]
 
