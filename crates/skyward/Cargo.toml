@@ -9,6 +9,7 @@ name = "skyward"
 path = "src/main.rs"
 
 [dependencies]
+skyward-app-records = { path = "../skyward-app-records" }
 anyhow = { workspace = true }
 clap = { version = "4.5.51", features = ["derive"] }
 aes-gcm = "0.10.3"
