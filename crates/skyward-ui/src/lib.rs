@@ -35,3 +35,5 @@ pub use surface::Surface;
 pub use theme::Theme;
 
 pub mod wallpaper;
+
+pub mod browser_state;

@@ -1,3 +1,4 @@
+pub use crate::browser_state::*;
 use crate::canvas::{Canvas, Run};
 use crate::charge;
 use crate::color::Rgba;
@@ -35,6 +36,7 @@ use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
 pub enum Screen {
     Decrypt,
     Home,
+    Browser,
     Settings,
     Reboot,
     Wipe,
@@ -1198,7 +1200,12 @@ pub const TIME_ZONES: [(Text, Text, &str); 9] = [
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    BrowserNavigate,
+    BrowserEditAddress,
+    BrowserBack,
+    BrowserReload,
     ApplyFileWallpaper,
+    OpenWallpaperFolder,
     ClearWallpaper,
     ForgetSavedNetworks,
     Open(Screen),
@@ -1632,6 +1639,7 @@ pub struct AvbStatus {
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
+    pub browser: BrowserState,
     pub save_networks: bool,
     pub wallpaper: Option<crate::wallpaper::Wallpaper>,
     /// Outcome of the optional post-install AVB step.
@@ -1894,6 +1902,7 @@ impl Default for State {
             mounts: Ok(Vec::new()),
             save_networks: false,
             wallpaper: None,
+            browser: BrowserState::default(),
             modules: Ok(Vec::new()),
             selected_module: 0,
             module_failure: None,
@@ -2105,6 +2114,8 @@ pub enum Shot {
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    StartBrowser,
+    BrowserCommand(BrowserCmd),
     SetWallpaper(Option<String>),
     ForgetSavedNetworks,
     /// Remember the screen lock just typed, or forget the one remembered.
@@ -4010,6 +4021,21 @@ impl App {
         }
     }
 
+    pub fn browser_keyboard(&mut self, show: bool) {
+        self.state.browser.web_keyboard = show;
+        self.state.browser.editing_url = false;
+        self.state.layer = Layer::Letters;
+        self.refresh();
+    }
+    pub fn browser_phase(&mut self, phase: BrowserPhase) {
+        self.state.browser.phase = phase;
+        if self.screen() == Screen::Browser { self.refresh(); }
+    }
+    pub fn browser_frame(&mut self, frame: std::sync::Arc<Vec<u8>>) {
+        self.state.browser.frame = Some(frame);
+        if self.screen() == Screen::Browser { self.refresh(); }
+    }
+
     pub fn set_modules(&mut self, modules: Result<Vec<ModuleRow>, String>) {
         self.state.modules = modules;
         self.refresh();
@@ -5564,6 +5590,7 @@ impl App {
             Screen::Avb => vec![Effect::ReadAvb],
             Screen::Systems => vec![Effect::ReadSystems],
             Screen::Restore => vec![self.find_backups()],
+            Screen::Browser => vec![Effect::StartBrowser],
             Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],
             Screen::Choose(place) if self.state.place_open(place) => vec![Effect::ReadPlace(place, self.state.folder(s).path.clone())],
             Screen::Search => {
@@ -5620,6 +5647,16 @@ impl App {
     fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
+            Action::OpenWallpaperFolder => {
+                if !self.state.data.storage_open() {
+                    self.say(self.state.lang.pick(["请先解锁内部存储", "請先解鎖內部儲存空間", "Unlock internal storage first"]), now);
+                    return Vec::new();
+                }
+                self.state.files = Folder::new("/sdcard/图片壁纸");
+                self.state.file = None;
+                self.open(Screen::Files);
+                return vec![Effect::ReadDir("/sdcard/图片壁纸".into())];
+            }
             Action::ApplyFileWallpaper => {
                 if let Some(file) = &self.state.file {
                     if crate::wallpaper::image_name(&file.name) {
@@ -5630,6 +5667,10 @@ impl App {
             }
             Action::ForgetSavedNetworks => return vec![Effect::ForgetSavedNetworks],
             Action::ClearWallpaper => return vec![Effect::SetWallpaper(None)],
+            Action::BrowserEditAddress => { self.state.browser.web_keyboard = false; self.state.browser.editing_url = true; self.state.layer = Layer::Letters; self.refresh(); }
+            Action::BrowserNavigate => { self.state.browser.editing_url = false; self.refresh(); return vec![Effect::BrowserCommand(BrowserCmd::Open(self.state.browser.url_draft.clone()))]; }
+            Action::BrowserBack => return vec![Effect::BrowserCommand(BrowserCmd::Back)],
+            Action::BrowserReload => return vec![Effect::BrowserCommand(BrowserCmd::Reload)],
             Action::Open(s) => {
                 if s == Screen::Search && self.screen() == Screen::Home {
                     // The bar moves up from where it stands unfolded: a
@@ -5971,6 +6012,16 @@ impl App {
                 self.state.avb_result = None;
                 self.refresh();
             }
+            Action::Type(cap) if self.screen() == Screen::Browser && self.state.browser.web_keyboard => {
+                let code = match cap {
+                    Cap::Char(ch) => Some(if self.state.layer == Layer::Shifted { ch.to_ascii_uppercase() } else { ch } as u32),
+                    Cap::Space => Some(32), Cap::Backspace => Some(0xff08), Cap::Enter => Some(0xff0d),
+                    Cap::Shift => { self.state.layer = if self.state.layer == Layer::Shifted { Layer::Letters } else { Layer::Shifted }; None }
+                    Cap::Show(layer) => { self.state.layer = layer; None }
+                };
+                self.refresh();
+                if let Some(code) = code { return vec![Effect::BrowserCommand(BrowserCmd::Key(code))]; }
+            }
             Action::Type(cap) if self.screen() == Screen::Terminal => return self.term_typed(cap),
             Action::Type(cap) if self.screen() == Screen::Editor => self.edit_typed(cap),
             Action::Type(cap) => return self.type_key(cap, now),
@@ -6241,6 +6292,7 @@ impl App {
     /// The text the keyboard types into on this page.
     fn typing(&mut self) -> &mut String {
         match self.screen() {
+            Screen::Browser => &mut self.state.browser.url_draft,
             Screen::Search => &mut self.state.search,
             Screen::Decrypt => &mut self.state.code,
             Screen::Rename => &mut self.state.new_name,
@@ -6428,6 +6480,7 @@ impl App {
             }
             Cap::Show(layer) => self.state.layer = layer,
             Cap::Enter => match self.screen() {
+                Screen::Browser => return self.act(Action::BrowserNavigate, now),
                 Screen::Search => {
                     if let Some(first) = search::find_on(&self.state.search, l, |screen| self.state.offers(screen)).first() {
                         return self.act(Action::Open(first.screen), now);
@@ -6516,6 +6569,24 @@ impl App {
     }
 
     pub fn touch(&mut self, ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
+        if self.display_on && self.screen() == Screen::Browser && !self.state.browser.keyboard_open() && self.turn.is_none() && self.state.browser.frame.is_some() {
+            let theme = self.theme();
+            let top = pages::browser_view_y(&theme);
+            let full_h = theme.m.w as f32 * FRAME_HEIGHT as f32 / FRAME_WIDTH as f32;
+            let point = |x, y| crate::browser_state::viewport_point(theme.m.w as f32, top, full_h, x, y);
+            let command = match ev {
+                Touch::Down(x, y) if y >= top && x >= theme.m.dp(24.0) && x < theme.m.w as f32 - theme.m.dp(24.0) => {
+                    let p = point(x, y); self.state.browser.touch = Some(p); Some(BrowserCmd::TouchDown(p.0, p.1))
+                }
+                Touch::Move(x, y) if self.state.browser.touch.is_some() => {
+                    let p = point(x, y); self.state.browser.touch = Some(p); Some(BrowserCmd::TouchMove(p.0, p.1))
+                }
+                Touch::Up => self.state.browser.touch.take().map(|p| BrowserCmd::TouchUp(p.0, p.1)),
+                _ => None,
+            };
+            if let Some(command) = command { self.stir(now); return vec![Effect::BrowserCommand(command)]; }
+        }
+
         // A finger on the dark panel lights nothing by itself, as on the
         // phone's own system, where the power key lights it - except that a
         // second tap where the first one landed lights it, which is that

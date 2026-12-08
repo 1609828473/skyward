@@ -1,3 +1,4 @@
+use crate::browser_state::{BrowserPhase, FRAME_WIDTH, FRAME_HEIGHT};
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keys, Pick, Place, Rows, Screen,
@@ -64,6 +65,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
     match screen {
         Screen::Decrypt => decrypt(cx),
         Screen::Home => home(cx),
+        Screen::Browser => browser(cx),
         Screen::Settings => settings(cx),
         Screen::Reboot => reboot(cx),
         Screen::Wipe => wipe(cx),
@@ -478,7 +480,11 @@ pub fn settings(cx: &Ctx) -> Frame {
         Row::new(l.pick(["忘记全部已保存网络", "忘記全部已儲存網路", "Forget all saved networks"])),
     ]);
     out.extend(hits(&saved.rows, &[Action::Toggle(Switch::SaveNetworks), Action::ForgetSavedNetworks]));
-    let reset = widgets::list(&mut c, t, f, saved.bottom + t.m.card_gap, &[Row::new(l.pick(["恢复默认壁纸", "恢復預設桌布", "Restore default wallpaper"]))]);
+    let pictures = widgets::list(&mut c, t, f, saved.bottom + t.m.card_gap, &[
+        Row::new(l.pick(["图片壁纸", "圖片桌布", "Wallpaper pictures"])).subtitle(l.pick(["打开内部存储的图片壁纸文件夹", "開啟內部儲存空間的圖片壁紙資料夾", "Open the wallpaper folder in internal storage"])),
+    ]);
+    out.extend(hits(&pictures.rows, &[Action::OpenWallpaperFolder]));
+    let reset = widgets::list(&mut c, t, f, pictures.bottom + t.m.card_gap, &[Row::new(l.pick(["恢复默认壁纸", "恢復預設桌布", "Restore default wallpaper"]))]);
     out.extend(hits(&reset.rows, &[Action::ClearWallpaper]));
 
     Frame::new(t, fit(c, t, reset.bottom), out, l.pick(SETTINGS), top)
@@ -2473,6 +2479,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let mut c = page(cx);
     let top = t.m.content_top;
     let tools = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.pick(["浏览器", "瀏覽器", "Browser"])).icon(BLUE, Icon::Layers),
         Row::new(l.pick(FILES)).icon(BLUE, Icon::Folder),
         Row::new(l.pick(TERMINAL)).icon(SLATE, Icon::Terminal),
         Row::new(l.pick(DISABLE_AVB)).icon(ORANGE, Icon::Shield),
@@ -2483,6 +2490,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
     ]);
     let out = hits(&tools.rows, &[
+        Action::Open(Screen::Browser),
         Action::Open(Screen::Files),
         Action::Open(Screen::Terminal),
         Action::Open(Screen::Avb),
@@ -4329,6 +4337,53 @@ pub fn unhandled(cx: &Ctx) -> Frame {
     let y = widgets::section(&mut c, t, f, y, l.pick(ACTIONS));
     afterwards(&mut c, t, f, l, y, true, &mut out);
     Frame { back: false, ..Frame::new(t, c, out, l.pick(["无法处理该请求", "無法處理這項要求", "Can't handle the request"]), top) }
+}
+
+/// Top of the web viewport, below recovery navigation.
+pub fn browser_view_y(t: &Theme) -> f32 { t.m.content_top + t.m.dp(260.0) }
+
+/// A web viewport and an address editor, both using screen touch controls.
+pub fn browser(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let address = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.pick(["输入网址", "輸入網址", "Enter address"])).subtitle(&s.browser.url_draft),
+    ]);
+    out.extend(hits(&address.rows, &[Action::BrowserEditAddress]));
+    let controls = widgets::list(&mut c, t, f, address.bottom, &[
+        Row::new(l.pick(["后退", "返回", "Back"])),
+        Row::new(l.pick(["刷新", "重新整理", "Reload"])),
+    ]);
+    out.extend(hits(&controls.rows, &[Action::BrowserBack, Action::BrowserReload]));
+    let mut caret = None;
+    if s.browser.editing_url || s.browser.web_keyboard {
+        let (_, field) = widgets::text_field(&mut c, t, f, address.bottom, &s.browser.url_draft);
+        caret = Some(field);
+        keyboard_hits(&mut c, t, f, s, l.pick(["前往", "前往", "Go"]), &mut out);
+    } else if let Some(frame) = &s.browser.frame {
+        let y = browser_view_y(t) as u32;
+        let full_h = (t.m.w as f32 * FRAME_HEIGHT as f32 / FRAME_WIDTH as f32).round() as u32;
+        if frame.len() == FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 4 {
+            let held = c.held();
+            for row in y.max(held.start)..t.m.h.min(y + full_h).min(held.end) {
+                let sy = ((row - y) as u64 * FRAME_HEIGHT as u64 / full_h as u64) as usize;
+                c.paint_row(row, |x| {
+                    let sx = (x as u64 * FRAME_WIDTH as u64 / t.m.w as u64) as usize;
+                    let source = (sy * FRAME_WIDTH as usize + sx) * 4;
+                    Rgba { r: frame[source], g: frame[source+1], b: frame[source+2], a: 255 }
+                });
+            }
+        }
+    } else {
+        let status = match &s.browser.phase {
+            BrowserPhase::Failed(why) => why.clone(),
+            phase => format!("{phase:?}"),
+        };
+        widgets::footnote(&mut c, t, f, address.bottom, &status);
+    }
+    Frame { caret, ..Frame::new(t, c, out, l.pick(["浏览器", "瀏覽器", "Browser"]), top) }
 }
 
 #[cfg(test)]
