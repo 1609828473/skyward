@@ -1697,11 +1697,46 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                         app.state.browser.error = error;
                         app.browser_phase(skyward_ui::app::BrowserPhase::Ready);
                     }
-                    B::Frame(frame) => app.browser_frame(frame),
+                    B::Frame(frame) => {
+                        let previous = app.state.browser.frame.take();
+                        app.browser_frame(frame);
+                        if let Some(previous) = previous { worker.recycle(previous); }
+                    },
                     B::Keyboard(show) => app.browser_keyboard(show),
                     B::Failed(why) => app.browser_phase(skyward_ui::app::BrowserPhase::Failed(why)),
-                    B::DownloadStarted { .. } | B::DownloadProgress { .. } | B::DownloadFinished { .. }
-                    | B::DownloadFailed { .. } | B::DownloadCancelled { .. } => (),
+                    B::DownloadStarted { id, name } => {
+                        use skyward_ui::app::{BrowserDownload, BrowserDownloadStatus};
+                        app.state.browser.downloads.push(BrowserDownload {
+                            id, name, percent: 0, received_kib: 0, total_kib: 0,
+                            status: BrowserDownloadStatus::Downloading,
+                        });
+                    }
+                    B::DownloadProgress { id, name, percent, received_kib, total_kib } => {
+                        if let Some(download) = app.state.browser.downloads.iter_mut().find(|entry| entry.id == id) {
+                            download.name = name;
+                            download.percent = percent;
+                            download.received_kib = received_kib;
+                            download.total_kib = total_kib;
+                        }
+                    }
+                    B::DownloadFinished { id, name } => {
+                        if let Some(download) = app.state.browser.downloads.iter_mut().find(|entry| entry.id == id) {
+                            download.name = name;
+                            download.percent = 100;
+                            download.status = skyward_ui::app::BrowserDownloadStatus::Finished;
+                        }
+                    }
+                    B::DownloadFailed { id, error } => {
+                        if let Some(download) = app.state.browser.downloads.iter_mut().find(|entry| entry.id == id) {
+                            download.status = skyward_ui::app::BrowserDownloadStatus::Failed(error);
+                        }
+                    }
+                    B::DownloadCancelled { id, name } => {
+                        if let Some(download) = app.state.browser.downloads.iter_mut().find(|entry| entry.id == id) {
+                            download.name = name;
+                            download.status = skyward_ui::app::BrowserDownloadStatus::Cancelled;
+                        }
+                    }
                 }
             }
         }
