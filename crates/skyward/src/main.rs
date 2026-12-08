@@ -1,4 +1,6 @@
 #[cfg(target_os = "android")]
+mod browser;
+#[cfg(target_os = "android")]
 mod saved_networks;
 #[cfg(target_os = "android")]
 mod wallpaper_store;

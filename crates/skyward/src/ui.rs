@@ -1315,6 +1315,7 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
     let mut pending_network: Option<crate::saved_networks::Record> = None;
     let mut attempted_networks: Vec<Vec<u8>> = Vec::new();
     let mut manual_disconnect = false;
+    let mut browser_worker: Option<crate::browser::Worker> = None;
     let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
     app.set_screen_corners(cfg.display.corner_radius as f32);
     match crate::wallpaper_store::load((w, h)) {
@@ -1679,6 +1680,32 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
     let mut drive_at = Instant::now();
     loop {
         let now = monotonic_ms();
+        if app.screen() != Screen::Browser && browser_worker.is_some() {
+            browser_worker = None;
+            app.state.browser.reset_session();
+        }
+        if let Some(worker) = &browser_worker {
+            for event in worker.events() {
+                use crate::browser::Event as B;
+                match event {
+                    B::Phase(phase) => app.browser_phase(phase),
+                    B::Status { progress, can_back, can_forward, uri, error } => {
+                        app.state.browser.progress = progress;
+                        app.state.browser.can_back = can_back;
+                        app.state.browser.can_forward = can_forward;
+                        app.state.browser.url = uri;
+                        app.state.browser.error = error;
+                        app.browser_phase(skyward_ui::app::BrowserPhase::Ready);
+                    }
+                    B::Frame(frame) => app.browser_frame(frame),
+                    B::Keyboard(show) => app.browser_keyboard(show),
+                    B::Failed(why) => app.browser_phase(skyward_ui::app::BrowserPhase::Failed(why)),
+                    B::DownloadStarted { .. } | B::DownloadProgress { .. } | B::DownloadFinished { .. }
+                    | B::DownloadFailed { .. } | B::DownloadCancelled { .. } => (),
+                }
+            }
+        }
+
         if let Some(error) = gesture.as_mut().and_then(|native| native.set(app.state.double_tap).err()) {
             skyward_sys::kmsg(&format!("native double tap failed: {error:#}"))?;
             gesture.take();
@@ -1952,6 +1979,7 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
         if let Some(s) = &systems_worker {
             fds.push(s.fd());
         }
+        if let Some(browser) = &browser_worker { fds.push(browser.fd()); }
         fds.push(readings.fd());
         wait(&fds, timeout)?;
         let now = monotonic_ms();
@@ -2737,6 +2765,18 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                     Effect::SetWallpaper(source) => {
                         let result = crate::wallpaper_store::apply(source.as_deref().map(Path::new), (w, h)).map_err(|error| format!("{error:#}"));
                         app.wallpaper_applied(result, now);
+                    }
+                    Effect::StartBrowser => {
+                        if browser_worker.is_none() {
+                            app.browser_phase(skyward_ui::app::BrowserPhase::Checking);
+                            match crate::browser::Worker::start(app.state.data.storage_open(), servers.clone()) {
+                                Ok(worker) => browser_worker = Some(worker),
+                                Err(error) => app.browser_phase(skyward_ui::app::BrowserPhase::Failed(format!("{error:#}"))),
+                            }
+                        }
+                    }
+                    Effect::BrowserCommand(command) => {
+                        if let Some(worker) = &browser_worker { worker.send(command); }
                     }
                     Effect::ListModules => app.set_modules(list_modules()),
                     Effect::ToggleModule { id, enable } => {
