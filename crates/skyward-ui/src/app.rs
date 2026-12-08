@@ -9266,7 +9266,8 @@ mod tests {
         let mut app = App::new(Screen::Home, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Settings));
         app.frame(&f, &i);
-        let end = app.max_scroll();
+        let language_y = app.frame(&f, &i).hits.iter().find(|hit| hit.action == Action::Open(Screen::Language)).expect("language entry").rect.centre().1;
+        let end = (language_y - H as f32 * 0.65).clamp(0.0, app.max_scroll());
         scroll_to(&mut app, &f, end, 0);
         app.tick(2000);
         assert_eq!((app.title.level(2000), app.bar.level(2000)), (1.0, 1.0), "scrolled down, the bar is up");
