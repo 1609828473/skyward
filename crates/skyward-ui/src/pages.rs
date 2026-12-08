@@ -66,6 +66,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Decrypt => decrypt(cx),
         Screen::Home => home(cx),
         Screen::Browser => browser(cx),
+        Screen::Applications => applications(cx),
+        Screen::ApplicationDetail => application_detail(cx),
         Screen::Settings => settings(cx),
         Screen::Reboot => reboot(cx),
         Screen::Wipe => wipe(cx),
@@ -2480,6 +2482,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let top = t.m.content_top;
     let tools = widgets::list(&mut c, t, f, top, &[
         Row::new(l.pick(["浏览器", "瀏覽器", "Browser"])).icon(BLUE, Icon::Layers),
+        Row::new(l.pick(["应用管理", "應用程式管理", "Applications"])).icon(BLUE, Icon::Layers),
         Row::new(l.pick(FILES)).icon(BLUE, Icon::Folder),
         Row::new(l.pick(TERMINAL)).icon(SLATE, Icon::Terminal),
         Row::new(l.pick(DISABLE_AVB)).icon(ORANGE, Icon::Shield),
@@ -2491,6 +2494,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
     ]);
     let out = hits(&tools.rows, &[
         Action::Open(Screen::Browser),
+        Action::Open(Screen::Applications),
         Action::Open(Screen::Files),
         Action::Open(Screen::Terminal),
         Action::Open(Screen::Avb),
@@ -4384,6 +4388,52 @@ pub fn browser(cx: &Ctx) -> Frame {
         widgets::footnote(&mut c, t, f, address.bottom, &status);
     }
     Frame { caret, ..Frame::new(t, c, out, l.pick(["浏览器", "瀏覽器", "Browser"]), top) }
+}
+
+fn application_category(l: Lang, category: &skyward_app_records::Category) -> &'static str {
+    use skyward_app_records::Category;
+    l.pick(match category {
+        Category::System => ["系统应用（只读）", "系統應用程式（唯讀）", "System (read only)"],
+        Category::User => ["用户应用", "使用者應用程式", "User application"],
+        Category::Unknown => ["分类待确认（只读）", "分類待確認（唯讀）", "Unknown (read only)"],
+    })
+}
+
+pub fn applications(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let bottom = match &s.applications {
+        Ok(entries) if !entries.is_empty() => {
+            let rows: Vec<Row> = entries.iter().map(|entry| Row::new(&entry.name).subtitle(application_category(l, &entry.category))).collect();
+            let list = widgets::list(&mut c, t, f, top, &rows);
+            let actions: Vec<Action> = (0..entries.len()).map(Action::ApplicationDetail).collect();
+            out.extend(hits(&list.rows, &actions));
+            list.bottom
+        }
+        Ok(_) => widgets::footnote(&mut c, t, f, top, l.pick(["没有应用记录", "沒有應用程式記錄", "No application records"])),
+        Err(why) => widgets::footnote(&mut c, t, f, top, why),
+    };
+    let bottom = widgets::footnote(&mut c, t, f, bottom, l.pick(["安装记录只读；不代表当前用户已安装全部所列应用。", "安裝記錄唯讀；不代表目前使用者已安裝全部列出的應用程式。", "Read-only package records; availability for the current user may differ."]));
+    Frame::new(t, fit(c, t, bottom), out, l.pick(["应用管理", "應用程式管理", "Applications"]), top)
+}
+
+pub fn application_detail(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut bottom = top;
+    if let Some(entry) = s.applications.as_ref().ok().and_then(|entries| entries.get(s.selected_application)) {
+        let facts = [
+            (l.pick(["包名", "套件名稱", "Package"]), entry.name.clone()),
+            (l.pick(["版本号", "版本號", "Version code"]), entry.version.clone()),
+            (l.pick(["安装路径", "安裝路徑", "Code path"]), entry.code_path.clone()),
+            (l.pick(["分类", "分類", "Category"]), application_category(l, &entry.category).to_string()),
+        ];
+        bottom = widgets::info_card(&mut c, t, f, top, &facts);
+    }
+    Frame::new(t, fit(c, t, bottom), Vec::new(), l.pick(["应用详情", "應用程式詳情", "Application details"]), top)
 }
 
 #[cfg(test)]

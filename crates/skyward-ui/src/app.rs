@@ -37,6 +37,8 @@ pub enum Screen {
     Decrypt,
     Home,
     Browser,
+    Applications,
+    ApplicationDetail,
     Settings,
     Reboot,
     Wipe,
@@ -1204,6 +1206,7 @@ pub enum Action {
     BrowserEditAddress,
     BrowserBack,
     BrowserReload,
+    ApplicationDetail(usize),
     ApplyFileWallpaper,
     OpenWallpaperFolder,
     ClearWallpaper,
@@ -1640,6 +1643,8 @@ pub struct AvbStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub browser: BrowserState,
+    pub applications: Result<Vec<skyward_app_records::Package>, String>,
+    pub selected_application: usize,
     pub save_networks: bool,
     pub wallpaper: Option<crate::wallpaper::Wallpaper>,
     /// Outcome of the optional post-install AVB step.
@@ -1903,6 +1908,8 @@ impl Default for State {
             save_networks: false,
             wallpaper: None,
             browser: BrowserState::default(),
+            applications: Ok(Vec::new()),
+            selected_application: 0,
             modules: Ok(Vec::new()),
             selected_module: 0,
             module_failure: None,
@@ -2116,6 +2123,7 @@ pub enum Shot {
 pub enum Effect {
     StartBrowser,
     BrowserCommand(BrowserCmd),
+    ReadApplications,
     SetWallpaper(Option<String>),
     ForgetSavedNetworks,
     /// Remember the screen lock just typed, or forget the one remembered.
@@ -4036,6 +4044,11 @@ impl App {
         if self.screen() == Screen::Browser { self.refresh(); }
     }
 
+    pub fn set_applications(&mut self, rows: Result<Vec<skyward_app_records::Package>, String>) {
+        self.state.applications = rows;
+        self.refresh();
+    }
+
     pub fn set_modules(&mut self, modules: Result<Vec<ModuleRow>, String>) {
         self.state.modules = modules;
         self.refresh();
@@ -5591,6 +5604,7 @@ impl App {
             Screen::Systems => vec![Effect::ReadSystems],
             Screen::Restore => vec![self.find_backups()],
             Screen::Browser => vec![Effect::StartBrowser],
+            Screen::Applications => vec![Effect::ReadApplications],
             Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],
             Screen::Choose(place) if self.state.place_open(place) => vec![Effect::ReadPlace(place, self.state.folder(s).path.clone())],
             Screen::Search => {
@@ -5671,6 +5685,9 @@ impl App {
             Action::BrowserNavigate => { self.state.browser.editing_url = false; self.refresh(); return vec![Effect::BrowserCommand(BrowserCmd::Open(self.state.browser.url_draft.clone()))]; }
             Action::BrowserBack => return vec![Effect::BrowserCommand(BrowserCmd::Back)],
             Action::BrowserReload => return vec![Effect::BrowserCommand(BrowserCmd::Reload)],
+            Action::ApplicationDetail(index) => {
+                if self.state.applications.as_ref().is_ok_and(|rows| index < rows.len()) { self.state.selected_application = index; self.open(Screen::ApplicationDetail); }
+            }
             Action::Open(s) => {
                 if s == Screen::Search && self.screen() == Screen::Home {
                     // The bar moves up from where it stands unfolded: a
