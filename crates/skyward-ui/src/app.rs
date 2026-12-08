@@ -35,9 +35,6 @@ use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
 pub enum Screen {
     Decrypt,
     Home,
-    OfflineTools,
-    ToolClock,
-    ToolCalculator,
     Settings,
     Reboot,
     Wipe,
@@ -553,6 +550,7 @@ pub enum Slider {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
+    SaveNetworks,
     Vibrate,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
@@ -1200,8 +1198,9 @@ pub const TIME_ZONES: [(Text, Text, &str); 9] = [
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
-    ToolTimer(u8),
-    ToolCalc(crate::offline_tools::CalcKey),
+    ApplyFileWallpaper,
+    ClearWallpaper,
+    ForgetSavedNetworks,
     Open(Screen),
     /// Leave the decrypt page for the page it was opened from; the page
     /// the recovery started on, for the home page without keeping it
@@ -1633,8 +1632,8 @@ pub struct AvbStatus {
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
-    pub tool_timers: crate::offline_tools::Timers,
-    pub tool_calc: crate::offline_tools::Calculator,
+    pub save_networks: bool,
+    pub wallpaper: Option<crate::wallpaper::Wallpaper>,
     /// Outcome of the optional post-install AVB step.
     pub avb_notice: Option<String>,
     /// The language the pages speak.
@@ -1893,8 +1892,8 @@ impl Default for State {
             remembered: None,
             reflash: None,
             mounts: Ok(Vec::new()),
-            tool_timers: crate::offline_tools::Timers::default(),
-            tool_calc: crate::offline_tools::Calculator::default(),
+            save_networks: false,
+            wallpaper: None,
             modules: Ok(Vec::new()),
             selected_module: 0,
             module_failure: None,
@@ -2106,6 +2105,8 @@ pub enum Shot {
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    SetWallpaper(Option<String>),
+    ForgetSavedNetworks,
     /// Remember the screen lock just typed, or forget the one remembered.
     RememberPassword(Option<String>),
     Reboot(Target),
@@ -3105,10 +3106,6 @@ impl App {
     /// the bar and its title follow the scroll, and a message past its
     /// deadline goes away.
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
-        let previous = self.state.tool_timers.now / 1000;
-        let finished = self.state.tool_timers.tick(now);
-        if finished { self.say(self.state.lang.pick(["倒计时结束", "倒數計時結束", "Countdown finished"]), now); }
-        if self.screen() == Screen::ToolClock && previous != self.state.tool_timers.now / 1000 { self.refresh(); }
         let mut fx = Vec::new();
         // The key waiting for its partner in a screenshot, left alone long
         // enough, does what it does alone.
@@ -4006,6 +4003,13 @@ impl App {
     /// How renaming the entry the file page shows went: done, the folder
     /// comes back with the entry under its new name; refused, why.
     /// The modules under /data/adb/modules, and why there are none.
+    pub fn wallpaper_applied(&mut self, result: Result<Option<crate::wallpaper::Wallpaper>, String>, now: u64) {
+        match result {
+            Ok(image) => { self.state.wallpaper = image; self.refresh(); }
+            Err(why) => self.say(&why, now),
+        }
+    }
+
     pub fn set_modules(&mut self, modules: Result<Vec<ModuleRow>, String>) {
         self.state.modules = modules;
         self.refresh();
@@ -4584,7 +4588,6 @@ impl App {
     /// while a cable has just gone in, both as dark as the content stands
     /// as the panel goes off or comes up.
     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
-        if self.state.tool_timers.clock != clock { self.state.tool_timers.clock = clock.to_string(); if self.screen() == Screen::ToolClock { self.refresh(); } }
         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
         if charge < 1.0 {
             self.compose_page(out, f, info, clock, now);
@@ -4743,6 +4746,12 @@ impl App {
         }
         self.shown = Some(view);
 
+        if self.turn.is_none() && self.preview.is_none() && self.morph.is_none() {
+            if let Some(image) = &self.state.wallpaper {
+                let bg = self.frame.as_ref().map_or(t.pal.bg, |frame| frame.bg);
+                image.paint_background(out, bg, t.dark);
+            }
+        }
         widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
         if let Some((text, _)) = &self.toast {
             widgets::toast(out, &t, f, text);
@@ -5611,8 +5620,16 @@ impl App {
     fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
-            Action::ToolTimer(key) => { self.state.tool_timers.action(key); self.refresh(); }
-            Action::ToolCalc(key) => { self.state.tool_calc.press(key); self.refresh(); }
+            Action::ApplyFileWallpaper => {
+                if let Some(file) = &self.state.file {
+                    if crate::wallpaper::image_name(&file.name) {
+                        let path = std::path::Path::new(&self.state.files.path).join(&file.name);
+                        return vec![Effect::SetWallpaper(Some(path.to_string_lossy().into_owned()))];
+                    }
+                }
+            }
+            Action::ForgetSavedNetworks => return vec![Effect::ForgetSavedNetworks],
+            Action::ClearWallpaper => return vec![Effect::SetWallpaper(None)],
             Action::Open(s) => {
                 if s == Screen::Search && self.screen() == Screen::Home {
                     // The bar moves up from where it stands unfolded: a
@@ -5672,6 +5689,7 @@ impl App {
                     Switch::Signature => &mut self.state.check_signature,
                     Switch::KeepRecovery => &mut self.state.keep_recovery,
                     Switch::DisableAvb => &mut self.state.disable_avb,
+                    Switch::SaveNetworks => &mut self.state.save_networks,
                     Switch::RememberPassword => &mut self.state.remember_password,
                     Switch::ShowPassword => &mut self.state.show_password,
                     Switch::AlwaysOn => &mut self.state.always_on,
