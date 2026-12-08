@@ -2813,6 +2813,10 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                     Effect::BrowserCommand(command) => {
                         if let Some(worker) = &browser_worker { worker.send(command); }
                     }
+                    Effect::ReadApplications => {
+                        let records = skyward_app_records::loader::installed(app.state.data.storage_open()).map_err(|error| format!("{error:#}"));
+                        app.set_applications(records);
+                    }
                     Effect::ListModules => app.set_modules(list_modules()),
                     Effect::ToggleModule { id, enable } => {
                         let outcome = toggle_module(&id, enable).map_err(|e| format!("{e:#}"));
