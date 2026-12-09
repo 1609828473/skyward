@@ -41,6 +41,21 @@ fn check_size(width: u32, height: u32) -> Result<()> {
 }
 
 impl Wallpaper {
+    /// Draw a bounded preview without changing the theme or the selected wallpaper.
+    pub fn paint_preview(&self, canvas: &mut Canvas, top: u32, height: u32) {
+        if height == 0 || canvas.w == 0 { return; }
+        let held = canvas.held();
+        let width = canvas.w;
+        for y in top.max(held.start)..top.saturating_add(height).min(held.end) {
+            let sy = ((y-top) as u64 * self.height as u64 / height as u64) as usize;
+            canvas.paint_row(y, |x| {
+                let sx = (x as u64 * self.width as u64 / width as u64) as usize;
+                let at = (sy * self.width as usize + sx)*4;
+                Rgba { r: self.pixels[at], g: self.pixels[at+1], b: self.pixels[at+2], a: 255 }
+            });
+        }
+    }
+
     pub fn paint_background(&self, canvas: &mut Canvas, background: Rgba, dark: bool) {
         let mut backdrop = None;
         let back = Backdrop::get(&mut backdrop, self, canvas, background, dark);

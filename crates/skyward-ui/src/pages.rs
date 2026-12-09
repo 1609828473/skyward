@@ -65,6 +65,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
     match screen {
         Screen::Decrypt => decrypt(cx),
         Screen::Home => home(cx),
+        Screen::WallpaperPreview => wallpaper_preview(cx),
         Screen::Browser => browser(cx),
         Screen::Applications => applications(cx),
         Screen::ApplicationDetail => application_detail(cx),
@@ -3582,8 +3583,8 @@ pub fn file_info(cx: &Ctx) -> Frame {
     let mut out = hits(&actions.rows, &acts);
     let mut bottom = actions.bottom;
     if matches!(e.kind, FileKind::File) && crate::wallpaper::image_name(&e.name) {
-        let wallpaper = widgets::list(&mut c, t, f, bottom + t.m.card_gap, &[Row::new(l.pick(["设为壁纸", "設為桌布", "Set as wallpaper"]))]);
-        out.extend(hits(&wallpaper.rows, &[Action::ApplyFileWallpaper]));
+        let wallpaper = widgets::list(&mut c, t, f, bottom + t.m.card_gap, &[Row::new(l.pick(["预览图片", "預覽圖片", "Preview image"])), Row::new(l.pick(["设为壁纸", "設為桌布", "Set as wallpaper"]))]);
+        out.extend(hits(&wallpaper.rows, &[Action::PreviewFileWallpaper, Action::ApplyFileWallpaper]));
         bottom = wallpaper.bottom;
     }
 
@@ -3836,7 +3837,7 @@ pub fn time_zone(cx: &Ctx) -> Frame {
 /// Saving the logs, as a bug report asks for them.
 pub fn logs(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
-    let mut c = page(cx);
+    let mut c = long_page(cx);
     let mut out = Vec::new();
     let top = t.m.content_top;
     let y = widgets::section_first(&mut c, t, f, top, l.pick(["日志内容", "記錄內容", "Logs"]));
@@ -3851,7 +3852,7 @@ pub fn logs(cx: &Ctx) -> Frame {
     out.extend(hits(&parts.rows, &[Action::LogPart(0), Action::LogPart(1)]));
     let y = widgets::section(&mut c, t, f, parts.bottom, l.pick(["保存到", "儲存到", "Save to"]));
     let storage = l.pick(match cx.state.data.storage_open() {
-        true => ["Skyward/logs 文件夹", "Skyward/logs 資料夾", "The Skyward/logs folder"],
+        true => ["内部存储/Skyward/logs（重启保留）", "內部儲存空間/Skyward/logs（重新啟動後保留）", "Internal storage/Skyward/logs (persistent)"],
         false => DECRYPT_NEEDED,
     });
     let places = widgets::list(&mut c, t, f, y, &[
@@ -3869,7 +3870,14 @@ pub fn logs(cx: &Ctx) -> Frame {
     let y = widgets::footnote(&mut c, t, f, places.bottom, note);
     let export = widgets::button(&mut c, t, f, y + t.m.dp(24.0), l.pick(["导出", "匯出", "Export"]));
     out.push(Hit { rect: export, action: Action::ExportLogs });
-    Frame::new(t, c, out, l.pick(LOGS), top)
+    let mut bottom = export.y + export.h;
+    if let Some(folder) = &s.exported_logs {
+        bottom = widgets::footnote(&mut c,t,f,bottom,folder);
+        let open = widgets::list(&mut c,t,f,bottom+t.m.card_gap,&[Row::new(l.pick(["打开已导出的日志", "開啟已匯出的記錄", "Open exported logs"]))]);
+        out.extend(hits(&open.rows,&[Action::OpenExportedLogs]));
+        bottom = open.bottom;
+    }
+    Frame::new(t, fit(c,t,bottom), out, l.pick(LOGS), top)
 }
 
 /// Skyward's licence, in Chinese, ahead of the words the licence gives for
@@ -4349,7 +4357,7 @@ pub fn browser_view_y(t: &Theme) -> f32 { t.m.content_top + t.m.dp(260.0) }
 /// A web viewport and an address editor, both using screen touch controls.
 pub fn browser(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
-    let mut c = page(cx);
+    let mut c = long_page(cx);
     let top = t.m.content_top;
     let mut out = Vec::new();
     let address = widgets::list(&mut c, t, f, top, &[
@@ -4385,7 +4393,8 @@ pub fn browser(cx: &Ctx) -> Frame {
             BrowserPhase::Failed(why) => why.clone(),
             phase => format!("{phase:?}"),
         };
-        widgets::footnote(&mut c, t, f, address.bottom, &status);
+        let bottom = widgets::footnote(&mut c, t, f, controls.bottom + t.m.card_gap, &status);
+        return Frame::new(t, fit(c,t,bottom), out, l.pick(["浏览器", "瀏覽器", "Browser"]), top);
     }
     Frame { caret, ..Frame::new(t, c, out, l.pick(["浏览器", "瀏覽器", "Browser"]), top) }
 }
@@ -4400,23 +4409,41 @@ fn application_category(l: Lang, category: &skyward_app_records::Category) -> &'
 }
 
 pub fn applications(cx: &Ctx) -> Frame {
+    use skyward_app_records::Category;
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = long_page(cx);
     let top = t.m.content_top;
-    let mut out = Vec::new();
-    let bottom = match &s.applications {
-        Ok(entries) if !entries.is_empty() => {
-            let rows: Vec<Row> = entries.iter().map(|entry| Row::new(&entry.name).subtitle(application_category(l, &entry.category))).collect();
-            let list = widgets::list(&mut c, t, f, top, &rows);
-            let actions: Vec<Action> = (0..entries.len()).map(Action::ApplicationDetail).collect();
-            out.extend(hits(&list.rows, &actions));
-            list.bottom
+    let entries = match &s.applications {
+        Ok(entries) => entries,
+        Err(why) => {
+            let y = widgets::footnote(&mut c, t, f, top, why);
+            return Frame::new(t, fit(c,t,y), Vec::new(), l.pick(["应用管理", "應用程式管理", "Applications"]), top);
         }
-        Ok(_) => widgets::footnote(&mut c, t, f, top, l.pick(["没有应用记录", "沒有應用程式記錄", "No application records"])),
-        Err(why) => widgets::footnote(&mut c, t, f, top, why),
     };
-    let bottom = widgets::footnote(&mut c, t, f, bottom, l.pick(["安装记录只读；不代表当前用户已安装全部所列应用。", "安裝記錄唯讀；不代表目前使用者已安裝全部列出的應用程式。", "Read-only package records; availability for the current user may differ."]));
-    Frame::new(t, fit(c, t, bottom), out, l.pick(["应用管理", "應用程式管理", "Applications"]), top)
+    let counts = [entries.len(), entries.iter().filter(|e| e.category == Category::User).count(), entries.iter().filter(|e| e.category == Category::System).count(), entries.iter().filter(|e| e.category == Category::Unknown).count()];
+    let labels = [l.pick(["全部", "全部", "All"]), l.pick(["用户应用", "使用者應用程式", "User applications"]), l.pick(["系统应用", "系統應用程式", "System applications"]), l.pick(["待确认", "待確認", "Unknown"])];
+    let titles: Vec<String> = labels.iter().zip(counts).map(|(name,count)| format!("{name} ({count})")).collect();
+    let rows: Vec<Row> = titles.iter().map(|title| Row::new(title)).collect();
+    let tabs = widgets::list(&mut c,t,f,top,&rows);
+    let actions: Vec<Action> = (0..4).map(Action::ApplicationFilter).collect();
+    let mut out = hits(&tabs.rows,&actions);
+    let selected: Vec<_> = entries.iter().enumerate().filter(|(_,entry)| match s.application_filter { 1 => entry.category == Category::User, 2 => entry.category == Category::System, 3 => entry.category == Category::Unknown, _ => true }).collect();
+    let pages = selected.len().div_ceil(30).max(1);
+    let page = s.application_page.min(pages-1);
+    let subset: Vec<_> = selected.iter().skip(page*30).take(30).collect();
+    let rows: Vec<Row> = subset.iter().map(|(_,entry)|Row::new(&entry.name).subtitle(application_category(l,&entry.category))).collect();
+    let list = widgets::list(&mut c,t,f,tabs.bottom+t.m.card_gap,&rows);
+    let actions: Vec<Action> = subset.iter().map(|(index,_)|Action::ApplicationDetail(*index)).collect();
+    out.extend(hits(&list.rows,&actions));
+    let status = format!("{} / {}",page+1,pages);
+    let y = widgets::footnote(&mut c,t,f,list.bottom,&status);
+    let controls = widgets::list(&mut c,t,f,y,&[
+        Row::new(l.pick(["上一页", "上一頁", "Previous page"])),
+        Row::new(l.pick(["下一页", "下一頁", "Next page"])),
+    ]);
+    if page>0 { out.push(Hit {rect:controls.rows[0],action:Action::ApplicationPage(false)}); }
+    if page+1<pages { out.push(Hit {rect:controls.rows[1],action:Action::ApplicationPage(true)}); }
+    Frame::new(t,fit(c,t,controls.bottom),out,l.pick(["应用管理", "應用程式管理", "Applications"]),top)
 }
 
 pub fn application_detail(cx: &Ctx) -> Frame {
@@ -4434,6 +4461,20 @@ pub fn application_detail(cx: &Ctx) -> Frame {
         bottom = widgets::info_card(&mut c, t, f, top, &facts);
     }
     Frame::new(t, fit(c, t, bottom), Vec::new(), l.pick(["应用详情", "應用程式詳情", "Application details"]), top)
+}
+
+pub fn wallpaper_preview(cx: &Ctx) -> Frame {
+    let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
+    let mut c=long_page(cx);
+    let top=t.m.content_top;
+    let controls=widgets::list(&mut c,t,f,top,&[
+        Row::new(l.pick(["应用此壁纸", "套用此桌布", "Apply wallpaper"])),
+        Row::new(l.pick(["取消", "取消", "Cancel"])),
+    ]);
+    let y=controls.bottom.ceil() as u32;
+    let height=(t.m.h.saturating_sub(y)).max(1);
+    if let Some((_,image))=&s.wallpaper_preview { image.paint_preview(&mut c,y,height); }
+    Frame::new(t,fit(c,t,(y+height) as f32),hits(&controls.rows,&[Action::ConfirmWallpaperPreview,Action::Back]),l.pick(["壁纸预览", "桌布預覽", "Wallpaper preview"]),top)
 }
 
 #[cfg(test)]

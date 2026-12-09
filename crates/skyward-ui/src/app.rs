@@ -36,6 +36,7 @@ use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
 pub enum Screen {
     Decrypt,
     Home,
+    WallpaperPreview,
     Browser,
     Applications,
     ApplicationDetail,
@@ -1207,8 +1208,13 @@ pub enum Action {
     BrowserBack,
     BrowserReload,
     ApplicationDetail(usize),
+    ApplicationFilter(u8),
+    ApplicationPage(bool),
     ApplyFileWallpaper,
+    PreviewFileWallpaper,
+    ConfirmWallpaperPreview,
     OpenWallpaperFolder,
+    OpenExportedLogs,
     ClearWallpaper,
     ForgetSavedNetworks,
     Open(Screen),
@@ -1645,8 +1651,11 @@ pub struct State {
     pub browser: BrowserState,
     pub applications: Result<Vec<skyward_app_records::Package>, String>,
     pub selected_application: usize,
+    pub application_filter: u8,
+    pub application_page: usize,
     pub save_networks: bool,
     pub wallpaper: Option<crate::wallpaper::Wallpaper>,
+    pub wallpaper_preview: Option<(String, crate::wallpaper::Wallpaper)>,
     /// Outcome of the optional post-install AVB step.
     pub avb_notice: Option<String>,
     /// The language the pages speak.
@@ -1750,6 +1759,7 @@ pub struct State {
     /// Where the logs go: 0 for the temporary folder, 1 for internal
     /// storage.
     pub logs_to: usize,
+    pub exported_logs: Option<String>,
     /// What the phone's boot control holds of the slots, as the runtime
     /// last read it for the slot or reboot page, or why it could not.
     pub boot_slots: Option<Result<BootSlots, String>>,
@@ -1907,9 +1917,12 @@ impl Default for State {
             mounts: Ok(Vec::new()),
             save_networks: false,
             wallpaper: None,
+            wallpaper_preview: None,
             browser: BrowserState::default(),
             applications: Ok(Vec::new()),
             selected_application: 0,
+            application_filter: 1,
+            application_page: 0,
             modules: Ok(Vec::new()),
             selected_module: 0,
             module_failure: None,
@@ -1923,6 +1936,7 @@ impl Default for State {
             backup_job: None,
             logs: [true, true],
             logs_to: 0,
+            exported_logs: None,
             boot_slots: None,
             next_slot: None,
             avb: None,
@@ -2125,6 +2139,7 @@ pub enum Effect {
     BrowserCommand(BrowserCmd),
     ReadApplications,
     SetWallpaper(Option<String>),
+    PreviewWallpaper(String),
     ForgetSavedNetworks,
     /// Remember the screen lock just typed, or forget the one remembered.
     RememberPassword(Option<String>),
@@ -4022,6 +4037,13 @@ impl App {
     /// How renaming the entry the file page shows went: done, the folder
     /// comes back with the entry under its new name; refused, why.
     /// The modules under /data/adb/modules, and why there are none.
+    pub fn wallpaper_previewed(&mut self, path: String, image: Result<crate::wallpaper::Wallpaper, String>, now: u64) {
+        match image {
+            Ok(image) => { self.state.wallpaper_preview = Some((path,image)); self.open(Screen::WallpaperPreview); self.refresh(); }
+            Err(why) => self.say(&why,now),
+        }
+    }
+
     pub fn wallpaper_applied(&mut self, result: Result<Option<crate::wallpaper::Wallpaper>, String>, now: u64) {
         match result {
             Ok(image) => { self.state.wallpaper = image; self.refresh(); }
@@ -5661,6 +5683,14 @@ impl App {
     fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
+            Action::OpenExportedLogs => {
+                if let Some(folder) = self.state.exported_logs.clone() {
+                    self.state.files = Folder::new(&folder);
+                    self.state.file = None;
+                    self.open(Screen::Files);
+                    return vec![Effect::ReadDir(folder)];
+                }
+            }
             Action::OpenWallpaperFolder => {
                 if !self.state.data.storage_open() {
                     self.say(self.state.lang.pick(["请先解锁内部存储", "請先解鎖內部儲存空間", "Unlock internal storage first"]), now);
@@ -5670,6 +5700,17 @@ impl App {
                 self.state.file = None;
                 self.open(Screen::Files);
                 return vec![Effect::ReadDir("/sdcard/图片壁纸".into())];
+            }
+            Action::PreviewFileWallpaper => {
+                if let Some(file) = &self.state.file {
+                    if crate::wallpaper::image_name(&file.name) {
+                        let path = std::path::Path::new(&self.state.files.path).join(&file.name);
+                        return vec![Effect::PreviewWallpaper(path.to_string_lossy().into_owned())];
+                    }
+                }
+            }
+            Action::ConfirmWallpaperPreview => {
+                if let Some((path,_)) = &self.state.wallpaper_preview { return vec![Effect::SetWallpaper(Some(path.clone()))]; }
             }
             Action::ApplyFileWallpaper => {
                 if let Some(file) = &self.state.file {
@@ -5685,6 +5726,12 @@ impl App {
             Action::BrowserNavigate => { self.state.browser.editing_url = false; self.refresh(); return vec![Effect::BrowserCommand(BrowserCmd::Open(self.state.browser.url_draft.clone()))]; }
             Action::BrowserBack => return vec![Effect::BrowserCommand(BrowserCmd::Back)],
             Action::BrowserReload => return vec![Effect::BrowserCommand(BrowserCmd::Reload)],
+            Action::ApplicationFilter(filter) => { self.state.application_filter = filter.min(3); self.state.application_page = 0; self.refresh(); }
+            Action::ApplicationPage(next) => {
+                if next { self.state.application_page = self.state.application_page.saturating_add(1); }
+                else { self.state.application_page = self.state.application_page.saturating_sub(1); }
+                self.refresh();
+            }
             Action::ApplicationDetail(index) => {
                 if self.state.applications.as_ref().is_ok_and(|rows| index < rows.len()) { self.state.selected_application = index; self.open(Screen::ApplicationDetail); }
             }
