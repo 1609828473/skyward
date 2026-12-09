@@ -18,7 +18,21 @@ pub fn load(path: &Path) -> Result<Vec<Package>> {
 /// Data must have been unlocked by the recovery before this function is called.
 pub fn installed(data_unlocked: bool) -> Result<Vec<Package>> {
     ensure!(data_unlocked, "unlock data before listing applications");
-    load(Path::new("/data/system/packages.xml"))
+    let mut records = load(Path::new("/data/system/packages.xml"))?;
+    for record in &mut records {
+        let path = Path::new(&record.code_path);
+        let apk = if path.is_dir() { path.join("base.apk") } else { path.to_path_buf() };
+        // A missing, oversized or unparseable APK never hides its package record.
+        let bounded = std::fs::metadata(&apk).is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024 * 1024);
+        if bounded {
+            if let Ok(info) = apk_info::Apk::new(&apk) {
+                if info.get_package_name().as_deref() == Some(record.name.as_str()) {
+                    record.label = info.get_application_label().filter(|name| !name.trim().is_empty() && name.len() <= 512 && !name.starts_with('@') && !name.chars().any(char::is_control));
+                }
+            }
+        }
+    }
+    Ok(records)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ pub enum Category { System, User, Unknown }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
     pub name: String,
+    pub label: Option<String>,
     pub version: String,
     pub code_path: String,
     pub category: Category,
@@ -27,7 +28,7 @@ fn package(attrs: &BTreeMap<String,String>, protected: &BTreeSet<String>) -> Res
     let system_path = safe && ["/system/","/system_ext/","/product/","/vendor/","/odm/","/oem/","/apex/"].iter().any(|root|code_path.starts_with(root));
     let category = if protected.contains(&name) || system_path || flags.is_some_and(|v|v & 129 != 0) { Category::System }
         else if safe && code_path.starts_with("/data/app/") && flags.is_some() { Category::User } else { Category::Unknown };
-    Ok(Package { name, version: attrs.get("version").cloned().unwrap_or_default(), code_path, category })
+    Ok(Package { name, label: None, version: attrs.get("version").cloned().unwrap_or_default(), code_path, category })
 }
 /// Parse package XML, decoding ABX when its header is present.
 pub fn parse(data: &[u8]) -> Result<Vec<Package>> {

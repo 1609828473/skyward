@@ -1,12 +1,13 @@
-   [package]
-   name = "skyward-app-records"
-   version = "0.1.0"
-   edition = "2021"
-   license = "GPL-3.0-or-later"
+[package]
+name = "skyward-app-records"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
 
-   [dependencies]
-   anyhow = "1"
-   quick-xml = "0.38"
+[dependencies]
+apk-info = "=1.1.1"
+anyhow = "1"
+quick-xml = "0.38"
 
-   [lib]
-   path = "lib.rs"
+[lib]
+path = "lib.rs"
