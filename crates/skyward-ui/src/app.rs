@@ -5726,10 +5726,11 @@ impl App {
             Action::BrowserNavigate => { self.state.browser.editing_url = false; self.refresh(); return vec![Effect::BrowserCommand(BrowserCmd::Open(self.state.browser.url_draft.clone()))]; }
             Action::BrowserBack => return vec![Effect::BrowserCommand(BrowserCmd::Back)],
             Action::BrowserReload => return vec![Effect::BrowserCommand(BrowserCmd::Reload)],
-            Action::ApplicationFilter(filter) => { self.state.application_filter = filter.min(3); self.state.application_page = 0; self.refresh(); }
+            Action::ApplicationFilter(filter) => { self.state.application_filter = filter.min(3); self.state.application_page = 0; self.top_mut().1 = 0.0; self.refresh(); }
             Action::ApplicationPage(next) => {
                 if next { self.state.application_page = self.state.application_page.saturating_add(1); }
                 else { self.state.application_page = self.state.application_page.saturating_sub(1); }
+                self.top_mut().1 = 0.0;
                 self.refresh();
             }
             Action::ApplicationDetail(index) => {

@@ -4431,19 +4431,19 @@ pub fn applications(cx: &Ctx) -> Frame {
     let pages = selected.len().div_ceil(30).max(1);
     let page = s.application_page.min(pages-1);
     let subset: Vec<_> = selected.iter().skip(page*30).take(30).collect();
-    let rows: Vec<Row> = subset.iter().map(|(_,entry)|Row::new(&entry.name).subtitle(application_category(l,&entry.category))).collect();
-    let list = widgets::list(&mut c,t,f,tabs.bottom+t.m.card_gap,&rows);
-    let actions: Vec<Action> = subset.iter().map(|(index,_)|Action::ApplicationDetail(*index)).collect();
-    out.extend(hits(&list.rows,&actions));
-    let status = format!("{} / {}",page+1,pages);
-    let y = widgets::footnote(&mut c,t,f,list.bottom,&status);
+    let rows: Vec<Row> = subset.iter().map(|(_,entry)|Row::new(entry.label.as_deref().unwrap_or(&entry.name)).subtitle(&entry.name)).collect();
+    let status = format!("{} / {} · {}",page+1,pages,selected.len());
+    let y = widgets::footnote(&mut c,t,f,tabs.bottom,&status);
     let controls = widgets::list(&mut c,t,f,y,&[
         Row::new(l.pick(["上一页", "上一頁", "Previous page"])),
         Row::new(l.pick(["下一页", "下一頁", "Next page"])),
     ]);
     if page>0 { out.push(Hit {rect:controls.rows[0],action:Action::ApplicationPage(false)}); }
     if page+1<pages { out.push(Hit {rect:controls.rows[1],action:Action::ApplicationPage(true)}); }
-    Frame::new(t,fit(c,t,controls.bottom),out,l.pick(["应用管理", "應用程式管理", "Applications"]),top)
+    let list = widgets::list(&mut c,t,f,controls.bottom+t.m.card_gap,&rows);
+    let actions: Vec<Action> = subset.iter().map(|(index,_)|Action::ApplicationDetail(*index)).collect();
+    out.extend(hits(&list.rows,&actions));
+    Frame::new(t,fit(c,t,list.bottom),out,l.pick(["应用管理", "應用程式管理", "Applications"]),top)
 }
 
 pub fn application_detail(cx: &Ctx) -> Frame {
