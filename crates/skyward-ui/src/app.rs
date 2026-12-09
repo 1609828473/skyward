@@ -884,6 +884,7 @@ impl Data {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
+    RemoveApplication,
     Reboot,
     Wipe,
     Flash,
@@ -1208,6 +1209,8 @@ pub enum Action {
     BrowserBack,
     BrowserReload,
     ApplicationDetail(usize),
+    OpenApplicationDirectory,
+    AskRemoveApplication,
     ApplicationFilter(u8),
     ApplicationPage(bool),
     ApplyFileWallpaper,
@@ -1651,6 +1654,7 @@ pub struct State {
     pub browser: BrowserState,
     pub applications: Result<Vec<skyward_app_records::Package>, String>,
     pub selected_application: usize,
+    pub asking_remove_application: bool,
     pub application_filter: u8,
     pub application_page: usize,
     pub save_networks: bool,
@@ -1921,6 +1925,7 @@ impl Default for State {
             browser: BrowserState::default(),
             applications: Ok(Vec::new()),
             selected_application: 0,
+            asking_remove_application: false,
             application_filter: 1,
             application_page: 0,
             modules: Ok(Vec::new()),
@@ -2138,6 +2143,7 @@ pub enum Effect {
     StartBrowser,
     BrowserCommand(BrowserCmd),
     ReadApplications,
+    RemoveApplication(String, String),
     SetWallpaper(Option<String>),
     PreviewWallpaper(String),
     ForgetSavedNetworks,
@@ -5733,8 +5739,26 @@ impl App {
                 self.top_mut().1 = 0.0;
                 self.refresh();
             }
+            Action::OpenApplicationDirectory => {
+                if let Some(entry) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.selected_application)) {
+                    let path = std::path::Path::new(&entry.code_path);
+                    let folder = if path.extension().is_some_and(|ext| ext == "apk") { path.parent().unwrap_or(path) } else { path };
+                    let folder = folder.to_string_lossy().into_owned();
+                    self.state.files = Folder::new(&folder);
+                    self.state.file = None;
+                    self.open(Screen::Files);
+                    return vec![Effect::ReadDir(folder)];
+                }
+            }
+            Action::AskRemoveApplication => {
+                if self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.selected_application)).is_some_and(|row| row.category == skyward_app_records::Category::User) {
+                    self.state.asking_remove_application = true;
+                    self.state.confirm = 0.0;
+                    self.refresh();
+                }
+            }
             Action::ApplicationDetail(index) => {
-                if self.state.applications.as_ref().is_ok_and(|rows| index < rows.len()) { self.state.selected_application = index; self.open(Screen::ApplicationDetail); }
+                if self.state.applications.as_ref().is_ok_and(|rows| index < rows.len()) { self.state.asking_remove_application = false; self.state.selected_application = index; self.open(Screen::ApplicationDetail); }
             }
             Action::Open(s) => {
                 if s == Screen::Search && self.screen() == Screen::Home {
@@ -7257,6 +7281,16 @@ impl App {
                     self.state.update = Standing::Merging(0.0);
                     self.refresh();
                     fx.push(Effect::Merge);
+                }
+            }
+            Confirm::RemoveApplication => {
+                if self.screen() == Screen::ApplicationDetail && self.state.asking_remove_application {
+                    if let Some(row) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.selected_application)) {
+                        if row.category == skyward_app_records::Category::User {
+                            fx.push(Effect::RemoveApplication(row.name.clone(), row.code_path.clone()));
+                        }
+                    }
+                    self.state.asking_remove_application = false;
                 }
             }
             Confirm::DeleteEntry => fx.push(Effect::Delete(self.entry_path())),

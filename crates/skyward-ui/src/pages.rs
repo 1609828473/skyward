@@ -137,6 +137,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::Slot => (["滑动以切换", "滑動以切換", "Slide to switch"], true),
         Confirm::Avb => (if s.avb_disable_verity { ["滑动以禁用", "滑動以停用", "Slide to disable"] } else { ["滑动以启用", "滑動以啟用", "Slide to enable"] }, true),
         Confirm::FactoryReset => (["滑动以恢复出厂设置", "滑動以恢復原廠設定", "Slide to factory reset"], true),
+        Confirm::RemoveApplication => (["滑动以强制移除安装文件", "滑動以強制移除安裝檔案", "Slide to remove installation files"], true),
         Confirm::DeleteEntry | Confirm::DeleteBackup => (["滑动以删除", "滑動以刪除", "Slide to delete"], true),
         Confirm::Install => (INSTALL, false),
         Confirm::InstallWipe => (["滑动以安装并清除", "滑動以安裝並清除", "Slide to install and wipe"], true),
@@ -4449,6 +4450,7 @@ pub fn application_detail(cx: &Ctx) -> Frame {
     let mut c = long_page(cx);
     let top = t.m.content_top;
     let mut bottom = top;
+    let mut out = Vec::new();
     if let Some(entry) = s.applications.as_ref().ok().and_then(|entries| entries.get(s.selected_application)) {
         let facts = [
             (l.pick(["包名", "套件名稱", "Package"]), entry.name.clone()),
@@ -4457,8 +4459,27 @@ pub fn application_detail(cx: &Ctx) -> Frame {
             (l.pick(["分类", "分類", "Category"]), application_category(l, &entry.category).to_string()),
         ];
         bottom = widgets::info_card(&mut c, t, f, top, &facts);
+        let mut rows = vec![Row::new(l.pick(["打开安装目录", "開啟安裝目錄", "Open installation directory"]))];
+        let mut actions = vec![Action::OpenApplicationDirectory];
+        if entry.category == skyward_app_records::Category::User {
+            rows.push(Row::new(l.pick(["强制移除安装文件", "強制移除安裝檔案", "Force remove installation files"])));
+            actions.push(Action::AskRemoveApplication);
+        }
+        let controls = widgets::list(&mut c,t,f,bottom+t.m.card_gap,&rows);
+        out.extend(hits(&controls.rows,&actions));
+        bottom = controls.bottom;
+        if s.asking_remove_application && entry.category == skyward_app_records::Category::User {
+            bottom = widgets::footnote(&mut c,t,f,bottom,l.pick([
+                "不是正常卸载。将永久删除上述安装目录（含拆分 APK）。不直接删除应用数据或修改包记录；重启后系统可能清理数据，也可能残留。无法保证恢复。返回取消。",
+                "不是正常解除安裝。永久刪除安裝目錄；系統可能清理資料或留下記錄。無法保證復原。返回取消。",
+                "Not a normal uninstall. Permanently removes the installation directory, including split APKs. Android may clean data or leave records on reboot. Recovery is not guaranteed. Back cancels."]));
+            let (label,danger)=confirm_label(Confirm::RemoveApplication,s);
+            let track=widgets::confirm(&mut c,t,f,bottom+t.m.dp(24.0),label,danger,s.confirm);
+            out.push(Hit{rect:track,action:Action::Confirm(Confirm::RemoveApplication)});
+            bottom=track.y+track.h;
+        }
     }
-    Frame::new(t, fit(c, t, bottom), Vec::new(), l.pick(["应用详情", "應用程式詳情", "Application details"]), top)
+    Frame::new(t, fit(c, t, bottom), out, l.pick(["应用详情", "應用程式詳情", "Application details"]), top)
 }
 
 pub fn wallpaper_preview(cx: &Ctx) -> Frame {
