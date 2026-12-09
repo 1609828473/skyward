@@ -5,10 +5,10 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 
 /// The repository that publishes builds for this fork, including dada.
-pub const REPOSITORY: &str = "TUSB-5834/skyward";
+pub const REPOSITORY: &str = "1609828473/skyward";
 
 /// Where GitHub answers which release of this fork is the newest.
-pub const LATEST: &str = "https://api.github.com/repos/TUSB-5834/skyward/releases/latest";
+pub const LATEST: &str = "https://api.github.com/repos/1609828473/skyward/releases/latest";
 
 /// The version of GitHub's API the answer is read as.
 const API_VERSION: &str = "2022-11-28";
@@ -102,6 +102,9 @@ pub fn ask(agent: &ureq::Agent, codename: &str, running: &str) -> Result<Newest>
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", API_VERSION)
         .header("User-Agent", format!("Skyward/{running}"))
+        .config()
+        .http_status_as_error(false)
+        .build()
         .call()
         .with_context(|| format!("ask {LATEST}"))?;
     let status = response.status();
@@ -139,6 +142,10 @@ pub fn locate(agent: &ureq::Agent, url: &str, running: &str) -> Result<String> {
 /// Why GitHub turned a question down, as it says, as when too many questions
 /// came from the address that asked.
 fn refusal(status: ureq::http::StatusCode, body: &str) -> String {
+    if status.as_u16() == 404 {
+        return format!("No published release found at {LATEST}. Actions artifacts are not update releases; publish a release containing a dada image and SHA-256 digest.");
+    }
+
     match serde_json::from_str::<Message>(body) {
         Ok(m) => format!("GitHub answered {status}: {}", m.message),
         Err(_) => format!("GitHub answered {status}"),
@@ -152,6 +159,13 @@ mod tests {
     /// What GitHub answered of the newest release on 2026-11-07, with the
     /// parts that do not matter here left out.
     const ANSWERED_013: &str = r#"{"url":"https://api.github.com/repos/TUSB-5834/skyward/releases/437365758","tag_name":"v0.1.3","name":"v0.1.3","draft":false,"prerelease":false,"assets":[{"url":"https://api.github.com/repos/TUSB-5834/skyward/releases/assets/719751468","id":719751468,"name":"SHA256SUMS","label":"","content_type":"application/octet-stream","state":"uploaded","size":2337,"digest":"sha256:052f9ca757baeb2eac78c8e546bcc54178f6bb9bf9e5bde53fa81b3f48448957","browser_download_url":"https://github.com/TUSB-5834/skyward/releases/download/v0.1.3/SHA256SUMS"},{"url":"https://api.github.com/repos/TUSB-5834/skyward/releases/assets/719751598","id":719751598,"name":"skyward-v0.1.3-ishtar-OS3.0.308.0.WMACNXM.img","label":"Xiaomi 13 Ultra (ishtar)","content_type":"application/octet-stream","state":"uploaded","size":42739608,"digest":"sha256:62b66f7d13a0eb6c9af3359b5ec6f9c223fd9a86b1f8abab3e9d2646cb2ce534","browser_download_url":"https://github.com/TUSB-5834/skyward/releases/download/v0.1.3/skyward-v0.1.3-ishtar-OS3.0.308.0.WMACNXM.img"},{"url":"https://api.github.com/repos/TUSB-5834/skyward/releases/assets/719751747","id":719751747,"name":"skyward-v0.1.3-nezha-OS4.0.4.0.XPACNXM.img","label":"Xiaomi 17 Ultra (nezha)","content_type":"application/octet-stream","state":"uploaded","size":43145196,"digest":"sha256:9f6165079529418d8f6635beddfdd9abf9a70c89d69eb467a9922b0db69bfaf1","browser_download_url":"https://github.com/TUSB-5834/skyward/releases/download/v0.1.3/skyward-v0.1.3-nezha-OS4.0.4.0.XPACNXM.img"}]}"#;
+
+    #[test]
+    fn missing_release_explains_artifacts_are_not_releases() {
+        let message = refusal(ureq::http::StatusCode::NOT_FOUND, "{}");
+        assert!(message.contains("1609828473/skyward"));
+        assert!(message.contains("Actions artifacts"));
+    }
 
     #[test]
     fn the_newest_release_gives_the_build_for_the_phone() {
