@@ -2482,7 +2482,6 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let mut c = page(cx);
     let top = t.m.content_top;
     let tools = widgets::list(&mut c, t, f, top, &[
-        Row::new(l.pick(["浏览器", "瀏覽器", "Browser"])).icon(BLUE, Icon::Layers),
         Row::new(l.pick(["应用管理", "應用程式管理", "Applications"])).icon(BLUE, Icon::Layers),
         Row::new(l.pick(FILES)).icon(BLUE, Icon::Folder),
         Row::new(l.pick(TERMINAL)).icon(SLATE, Icon::Terminal),
@@ -2494,7 +2493,6 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
     ]);
     let out = hits(&tools.rows, &[
-        Action::Open(Screen::Browser),
         Action::Open(Screen::Applications),
         Action::Open(Screen::Files),
         Action::Open(Screen::Terminal),
