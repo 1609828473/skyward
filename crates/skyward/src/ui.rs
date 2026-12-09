@@ -2797,6 +2797,10 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                             app.install(cancelled, now);
                         }
                     },
+                    Effect::PreviewWallpaper(path) => {
+                        let result=crate::wallpaper_store::read_image(Path::new(&path),(w,h)).map_err(|error|format!("{error:#}"));
+                        app.wallpaper_previewed(path,result,now);
+                    }
                     Effect::SetWallpaper(source) => {
                         let result = crate::wallpaper_store::apply(source.as_deref().map(Path::new), (w, h)).map_err(|error| format!("{error:#}"));
                         app.wallpaper_applied(result, now);
@@ -3122,7 +3126,10 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                             false => PathBuf::from(TMP_LOGS),
                         };
                         match export_logs(recovery, kernel, &into, app.state.time_zone) {
-                            Ok(folder) => app.report(&skyward_ui::fmt::exported(app.state.lang, &folder.display().to_string()), now),
+                            Ok(folder) => {
+                                app.state.exported_logs = Some(folder.display().to_string());
+                                app.report(&skyward_ui::fmt::exported(app.state.lang, &folder.display().to_string()), now);
+                            },
                             Err(e) => app.report(&skyward_ui::fmt::export_failed(app.state.lang, &format!("{e:#}")), now),
                         }
                     }

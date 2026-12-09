@@ -18,7 +18,7 @@ pub fn load(screen: (u32, u32)) -> Result<Option<Wallpaper>> {
     }
 }
 
-fn read_image(path: &Path, screen: (u32, u32)) -> Result<Wallpaper> {
+pub fn read_image(path: &Path, screen: (u32, u32)) -> Result<Wallpaper> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).context("open wallpaper")?;
     let metadata = file.metadata()?;
     ensure!(metadata.is_file() && metadata.len() <= MAX_FILE as u64, "wallpaper must be a bounded regular file");
