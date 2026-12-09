@@ -143,7 +143,7 @@ pub fn locate(agent: &ureq::Agent, url: &str, running: &str) -> Result<String> {
 /// came from the address that asked.
 fn refusal(status: ureq::http::StatusCode, body: &str) -> String {
     if status.as_u16() == 404 {
-        return format!("No published release found at {LATEST}. Actions artifacts are not update releases; publish a release containing a dada image and SHA-256 digest.");
+        return format!("未找到可用的正式更新。请检查仓库是否公开且已发布 Release；Actions 编译产物不属于正式更新。检查地址：{LATEST}");
     }
 
     match serde_json::from_str::<Message>(body) {
@@ -164,7 +164,7 @@ mod tests {
     fn missing_release_explains_artifacts_are_not_releases() {
         let message = refusal(ureq::http::StatusCode::NOT_FOUND, "{}");
         assert!(message.contains("1609828473/skyward"));
-        assert!(message.contains("Actions artifacts"));
+        assert!(message.contains("Actions 编译产物"));
     }
 
     #[test]
