@@ -46,7 +46,7 @@ struct ChildMounts {
     dl_src: Option<CString>,
     prof_src: Option<CString>,
     font_bind: Option<(&'static CStr, CString)>,
-    dev_binds: [(&'static CStr, CString); 5],
+    dev_binds: [(&'static CStr, CString); 6],
 }
 
 impl ChildMounts {
@@ -72,6 +72,7 @@ impl ChildMounts {
                 (c"/dev/zero", cstr(&jail.join("dev/zero"))?),
                 (c"/dev/kgsl-3d0", cstr(&jail.join("dev/kgsl-3d0"))?),
                 (c"/dev/ion", cstr(&jail.join("dev/ion"))?),
+                (c"/dev/dma_heap/system", cstr(&jail.join("dev/dma_heap/system"))?),
             ],
         })
     }
@@ -276,14 +277,14 @@ impl Drop for BrowserSession {
 }
 
 fn prepare_jail_stubs(rootfs: &Path, work_dir: &Path, dns_servers: &[Ipv4Addr]) -> Result<()> {
-    for rel in ["tmp", "downloads", "profile", "dev", "etc"] {
+    for rel in ["tmp", "downloads", "profile", "dev", "dev/dma_heap", "etc"] {
         let dir = rootfs.join(rel);
         fs::create_dir_all(&dir).with_context(|| format!("create stub {rel}"))?;
         // Recovery runs under umask 0077; `/dev` and `/etc` must be traversable by uid 99090.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
             .with_context(|| format!("chmod stub {}", dir.display()))?;
     }
-    for dev_stub in ["dev/null", "dev/urandom", "dev/zero", "dev/kgsl-3d0", "dev/ion"] {
+    for dev_stub in ["dev/null", "dev/urandom", "dev/zero", "dev/kgsl-3d0", "dev/ion", "dev/dma_heap/system"] {
         let p = rootfs.join(dev_stub);
         if !p.exists() {
             File::create(&p).with_context(|| format!("create stub {}", p.display()))?;
