@@ -2817,6 +2817,15 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                     Effect::BrowserCommand(command) => {
                         if let Some(worker) = &browser_worker { worker.send(command); }
                     }
+                    Effect::RemoveApplication(name, path) => {
+                        let result = skyward_app_records::quarantine::force_remove(&name,&path);
+                        match result {
+                            Ok(()) => app.report("已移除安装文件；不是正常卸载，重启后状态由安卓处理。",now),
+                            Err(error) => app.report(&format!("{error:#}"),now),
+                        }
+                        let records = skyward_app_records::loader::installed(app.state.data.storage_open()).map_err(|error|format!("{error:#}"));
+                        app.set_applications(records);
+                    }
                     Effect::ReadApplications => {
                         let records = skyward_app_records::loader::installed(app.state.data.storage_open()).map_err(|error| format!("{error:#}"));
                         app.set_applications(records);
