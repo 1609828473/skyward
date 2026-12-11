@@ -1,0 +1,14 @@
+//! Bounded shared-storage candidate scanner. Read-only; never mounts or writes.
+use anyhow::{ensure, Context, Result};
+use std::{fs, path::{Path, PathBuf}};
+pub const MAX_ITEMS: usize = 20_000;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Kind { Image, Video, Audio, Document, Archive, Application, Folder, Other }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Candidate { pub path:PathBuf, pub relative:PathBuf, pub bytes:u64, pub kind:Kind }
+fn kind(p:&Path)->Kind { match p.extension().and_then(|x|x.to_str()).unwrap_or("").to_ascii_lowercase().as_str() { "jpg"|"jpeg"|"png"|"webp"|"gif"|"heic"|"dng"|"bmp"|"tif"|"tiff"=>Kind::Image, "mp4"|"mkv"|"mov"|"webm"|"3gp"|"avi"|"m4v"|"ts"=>Kind::Video, "mp3"|"m4a"|"aac"|"flac"|"wav"|"ogg"|"opus"=>Kind::Audio, "pdf"|"txt"|"doc"|"docx"|"xls"|"xlsx"|"ppt"|"pptx"=>Kind::Document, "zip"|"7z"|"rar"|"tar"|"gz"=>Kind::Archive, "apk"=>Kind::Application, _=>Kind::Other } }
+fn private(rel:&Path)->bool { let parts:Vec<_>=rel.components().map(|c|c.as_os_str()).collect();parts.windows(2).any(|w|w[0]=="Android"&&(w[1]=="data"||w[1]=="obb")) }
+fn walk(root:&Path,dir:&Path,out:&mut Vec<Candidate>)->Result<()> { ensure!(dir.strip_prefix(root)?.components().count()<=32,"folder nesting too deep"); for e in fs::read_dir(dir).with_context(||format!("read {}",dir.display()))? { let p=e?.path();let m=fs::symlink_metadata(&p)?;if m.file_type().is_symlink(){continue;}let rel=p.strip_prefix(root)?;if private(rel){continue;}
+if m.is_dir(){out.push(Candidate{path:p.clone(),relative:rel.to_path_buf(),bytes:0,kind:Kind::Folder});ensure!(out.len()<=MAX_ITEMS,"too many entries");walk(root,&p,out)?;}else if m.is_file(){out.push(Candidate{path:p.clone(),relative:rel.to_path_buf(),bytes:m.len(),kind:kind(rel)});ensure!(out.len()<=MAX_ITEMS,"too many files");}}Ok(()) }
+pub fn scan(root:&Path)->Result<Vec<Candidate>> { let root=root.canonicalize().context("open shared storage")?;ensure!(root.is_dir(),"shared storage is not a directory");let mut out=Vec::new();walk(&root,&root,&mut out)?;out.sort_by(|a,b|a.relative.cmp(&b.relative));Ok(out) }
+#[cfg(test)]mod tests{use super::*;#[test]fn scan_media(){let d=tempfile::tempdir().unwrap();fs::create_dir_all(d.path().join("DCIM")).unwrap();fs::create_dir_all(d.path().join("Android/data/x")).unwrap();fs::write(d.path().join("DCIM/a.jpg"),b"x").unwrap();fs::write(d.path().join("v.mp4"),b"x").unwrap();fs::write(d.path().join("Android/data/x/p.jpg"),b"x").unwrap();let r=scan(d.path()).unwrap();assert_eq!(r.iter().filter(|x|x.kind!=Kind::Folder).count(),2);assert!(r.iter().any(|x|x.kind==Kind::Image));assert!(r.iter().any(|x|x.kind==Kind::Video));}}

@@ -4,6 +4,9 @@
 //! what the folder it goes into gives its own, and how far the work has
 //! come told as it goes.
 
+pub mod personal_backup;
+#[path = "backup.rs"]
+pub mod backup;
 use anyhow::{bail, ensure, Context, Result};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
