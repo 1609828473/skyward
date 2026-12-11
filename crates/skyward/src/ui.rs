@@ -2826,8 +2826,38 @@ pub fn run(cfg: &DeviceConfig, font: &Path, mono: &Path, request: bcb::Request, 
                         let records = skyward_app_records::loader::installed(app.state.data.storage_open()).map_err(|error|format!("{error:#}"));
                         app.set_applications(records);
                     }
+                    Effect::ReadBackupFiles => {
+                        let result = if app.state.data.storage_open() {
+                            skyward_files::backup::scan(Path::new(skyward_crypto::data::SDCARD)).map(|items| items.into_iter().map(|e| skyward_ui::file_backup::Entry { path:e.path.to_string_lossy().into_owned(), relative:e.relative.to_string_lossy().into_owned(), bytes:e.bytes, kind:match e.kind { skyward_files::backup::Kind::Image=>1, skyward_files::backup::Kind::Video=>2, skyward_files::backup::Kind::Application=>3, skyward_files::backup::Kind::Folder=>4, _=>0 } }).collect()).map_err(|e|format!("{e:#}"))
+                        } else { Err("请先解密内部存储".into()) };
+                        app.set_backup_files(result);
+                    }
+                    Effect::SetUsbWritable(_) => {
+                        app.report("请重新进入个人文件备份页后选择文件", now);
+                    }
+                    Effect::CopyFilesToUsb(entries) => {
+                        if worker.is_some() || backuper.is_some() || installer.is_some() || eraser.is_some() || part_worker.is_some() {
+                            app.report("其他写入任务尚未完成", now);
+                            continue;
+                        }
+                        if !app.state.data.storage_open() || plugged.as_ref().is_none_or(|p| p.shown.is_err()) {
+                            app.report("请解密内部存储并连接U盘", now);
+                            continue;
+                        }
+                        let sources=entries.iter().map(|entry|PathBuf::from(&entry.path)).collect();
+                        match filework::Worker::start(filework::Task::PersonalBackup {
+                            root: PathBuf::from(skyward_crypto::data::SDCARD),
+                            sources, mount: PathBuf::from(USB_DRIVE),
+                        }) {
+                            Ok(task) => {
+                                worker=Some(task);
+                                app.file_job_started(FileTask::PersonalBackup { path:"所选个人文件".into(), into:Path::new(USB_DRIVE).join("Skyward/FileBackup").display().to_string() });
+                            }
+                            Err(error)=>app.report(&format!("{error:#}"),now),
+                        }
+                    }
                     Effect::ReadApplications => {
-                        let records = skyward_app_records::loader::installed(app.state.data.storage_open()).map_err(|error| format!("{error:#}"));
+                        let records=skyward_app_records::loader::installed(app.state.data.storage_open()).map_err(|error|format!("{error:#}"));
                         app.set_applications(records);
                     }
                     Effect::ListModules => app.set_modules(list_modules()),

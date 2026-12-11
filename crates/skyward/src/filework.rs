@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 pub enum Task {
+    PersonalBackup { root: PathBuf, sources: Vec<PathBuf>, mount: PathBuf },
     Copy { from: PathBuf, into: PathBuf, clash: Clash, ownership: Ownership },
     Move { from: PathBuf, into: PathBuf, clash: Clash, ownership: Ownership },
     Delete { path: PathBuf },
@@ -77,6 +78,10 @@ impl Worker {
                 };
                 let mut progress = |p: Progress| report(Event::Progress(p));
                 let ended = match task {
+                    Task::PersonalBackup {root,sources,mount} => {
+                        crate::personal_backup_runtime::execute(&root,&sources,&mount,&stop,&mut progress)
+                    }
+
                     Task::Copy { from, into, clash, ownership } => {
                         skyward_files::copy(&[from], &into, clash, ownership, &stop, &mut progress)
                     }
