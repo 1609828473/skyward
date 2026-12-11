@@ -3,6 +3,7 @@
 //! on them to be read.
 
 use crate::mount;
+use anyhow::ensure;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::ErrorKind;
@@ -119,6 +120,17 @@ fn present<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Temporarily make the already-mounted USB target writable.
+pub fn make_writable(at: &Path) -> Result<()> {
+    ensure!(mount::is_mount_point(at)?, "USB drive is not mounted");
+    mount::remount_writable(at, true)
+}
+/// Restore the USB target to read-only after a personal-file copy.
+pub fn make_read_only(at: &Path) -> Result<()> {
+    ensure!(mount::is_mount_point(at)?, "USB drive is not mounted");
+    mount::remount_writable(at, false)
 }
 
 /// Show `drive` read only at `at`: the first of its partitions, or its
