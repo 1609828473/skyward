@@ -37,3 +37,5 @@ pub use theme::Theme;
 pub mod wallpaper;
 
 pub mod browser_state;
+
+pub mod file_backup;

@@ -39,6 +39,7 @@ pub enum Screen {
     WallpaperPreview,
     Browser,
     Applications,
+    FileBackup,
     ApplicationDetail,
     Settings,
     Reboot,
@@ -387,6 +388,7 @@ pub enum ClashChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileTask {
     Copy { path: String, into: String },
+    PersonalBackup { path: String, into: String },
     Move { path: String, into: String },
     Delete { path: String },
 }
@@ -426,6 +428,7 @@ pub enum JobEnd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileJob {
     pub task: FileTask,
+    pub title: Option<String>,
     /// Bytes and entries, each as done and out of how many; none while the
     /// work still measures what it covers.
     pub progress: Option<((u64, u64), (u64, u64))>,
@@ -1213,6 +1216,11 @@ pub enum Action {
     AskRemoveApplication,
     ApplicationFilter(u8),
     ApplicationPage(bool),
+    BackupFilter(crate::file_backup::Filter),
+    BackupToggle(usize),
+    BackupSelectVisible,
+    BackupPage(bool),
+    StartFileBackup,
     ApplyFileWallpaper,
     PreviewFileWallpaper,
     ConfirmWallpaperPreview,
@@ -1652,6 +1660,14 @@ pub struct AvbStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub browser: BrowserState,
+    pub backup_files: Result<Vec<crate::file_backup::Entry>, String>,
+    pub file_backup: crate::file_backup::Selection,
+    pub usb_writable: bool,
+    pub pending_file_backup: Vec<crate::file_backup::Entry>,
+    pub pending_copy_jobs: Vec<(String,String)>,
+    pub file_backup_active: bool,
+    pub backup_total_bytes: u64,
+    pub backup_done_bytes: u64,
     pub applications: Result<Vec<skyward_app_records::Package>, String>,
     pub selected_application: usize,
     pub asking_remove_application: bool,
@@ -1923,6 +1939,14 @@ impl Default for State {
             wallpaper: None,
             wallpaper_preview: None,
             browser: BrowserState::default(),
+            backup_files: Ok(Vec::new()),
+            file_backup: crate::file_backup::Selection::default(),
+            usb_writable: false,
+            pending_file_backup: Vec::new(),
+            pending_copy_jobs: Vec::new(),
+            file_backup_active: false,
+            backup_total_bytes: 0,
+            backup_done_bytes: 0,
             applications: Ok(Vec::new()),
             selected_application: 0,
             asking_remove_application: false,
@@ -2143,6 +2167,9 @@ pub enum Effect {
     StartBrowser,
     BrowserCommand(BrowserCmd),
     ReadApplications,
+    ReadBackupFiles,
+    CopyFilesToUsb(Vec<crate::file_backup::Entry>),
+    SetUsbWritable(bool),
     RemoveApplication(String, String),
     SetWallpaper(Option<String>),
     PreviewWallpaper(String),
@@ -3697,7 +3724,7 @@ impl App {
         if matches!(task, FileTask::Copy { .. } | FileTask::Move { .. }) {
             self.state.clip = None;
         }
-        self.state.job = Some(FileJob { task, progress: None, outcome: None, stopping: false });
+        self.state.job = Some(FileJob { task, title: None, progress: None, outcome: None, stopping: false });
         // The work's page takes the place of the entry's page, sliding in
         // over it.
         if self.screen() == Screen::FileInfo {
@@ -3724,7 +3751,7 @@ impl App {
         let job = self.state.job.as_mut().expect("only work under way ends");
         job.stopping = false;
         let done = match (&end, &job.task) {
-            (JobEnd::Done, FileTask::Copy { .. }) => Some(["已复制", "已複製", "Copied"]),
+            (JobEnd::Done, FileTask::Copy { .. } | FileTask::PersonalBackup { .. }) => Some(["已复制", "已複製", "Copied"]),
             (JobEnd::Done, FileTask::Move { .. }) => Some(["已移动", "已移動", "Moved"]),
             (JobEnd::Done, FileTask::Delete { .. }) => Some(["已删除", "已刪除", "Deleted"]),
             _ => None,
@@ -4070,6 +4097,13 @@ impl App {
     pub fn browser_frame(&mut self, frame: std::sync::Arc<Vec<u8>>) {
         self.state.browser.frame = Some(frame);
         if self.screen() == Screen::Browser { self.refresh(); }
+    }
+
+    pub fn set_backup_files(&mut self, rows: Result<Vec<crate::file_backup::Entry>, String>) {
+        self.state.backup_files = rows.clone();
+        self.state.file_backup.entries = rows.unwrap_or_default();
+        self.state.file_backup.checked.clear();
+        self.refresh();
     }
 
     pub fn set_applications(&mut self, rows: Result<Vec<skyward_app_records::Package>, String>) {
@@ -5633,6 +5667,7 @@ impl App {
             Screen::Restore => vec![self.find_backups()],
             Screen::Browser => vec![Effect::StartBrowser],
             Screen::Applications => vec![Effect::ReadApplications],
+            Screen::FileBackup => vec![Effect::ReadBackupFiles],
             Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],
             Screen::Choose(place) if self.state.place_open(place) => vec![Effect::ReadPlace(place, self.state.folder(s).path.clone())],
             Screen::Search => {
@@ -5732,6 +5767,24 @@ impl App {
             Action::BrowserNavigate => { self.state.browser.editing_url = false; self.refresh(); return vec![Effect::BrowserCommand(BrowserCmd::Open(self.state.browser.url_draft.clone()))]; }
             Action::BrowserBack => return vec![Effect::BrowserCommand(BrowserCmd::Back)],
             Action::BrowserReload => return vec![Effect::BrowserCommand(BrowserCmd::Reload)],
+            Action::BackupFilter(filter) => { self.state.file_backup.set_filter(match filter {crate::file_backup::Filter::All=>crate::file_backup::Filter::All,crate::file_backup::Filter::Applications=>crate::file_backup::Filter::Applications,crate::file_backup::Filter::Folders=>crate::file_backup::Filter::Folders,crate::file_backup::Filter::Videos=>crate::file_backup::Filter::Videos,crate::file_backup::Filter::Images=>crate::file_backup::Filter::Images,crate::file_backup::Filter::Other=>crate::file_backup::Filter::Other}); self.refresh(); }
+            Action::BackupPage(next) => {
+                let pages=self.state.file_backup.visible_indices().len().div_ceil(30).max(1);
+                self.state.file_backup.page=if next {(self.state.file_backup.page+1).min(pages-1)}else{self.state.file_backup.page.saturating_sub(1)};
+                self.top_mut().1=0.0;self.refresh();
+            }
+            Action::BackupToggle(i) => { self.state.file_backup.toggle(i); self.refresh(); }
+            Action::BackupSelectVisible => { self.state.file_backup.toggle_all_visible(); self.refresh(); }
+            Action::StartFileBackup => {
+                if !self.state.data.storage_open() { self.say(self.state.lang.pick(["请先解密内部存储","請先解密內部儲存空間","Unlock internal storage first"]),now); return Vec::new(); }
+                if self.state.usb_drive != Some(UsbDrive::Shown) { self.say(self.state.lang.pick(["请先连接U盘","請先連接USB隨身碟","Connect a USB drive first"]),now); return Vec::new(); }
+                let selected=self.state.file_backup.selected();
+                if selected.is_empty() { self.say(self.state.lang.pick(["请先选择要备份的文件","請先選擇要備份的檔案","Select files to back up first"]),now); return Vec::new(); }
+                let Some(total)=self.state.file_backup.total_selected_bytes() else { self.say(self.state.lang.pick(["备份文件总量溢出","備份檔案總量溢位","Selected size overflow"]),now); return Vec::new(); };
+                self.state.pending_file_backup = selected;
+                self.state.backup_total_bytes=total; self.state.backup_done_bytes=0;
+                return vec![Effect::CopyFilesToUsb(self.state.pending_file_backup.clone())];
+            }
             Action::ApplicationFilter(filter) => { self.state.application_filter = filter.min(3); self.state.application_page = 0; self.top_mut().1 = 0.0; self.refresh(); }
             Action::ApplicationPage(next) => {
                 if next { self.state.application_page = self.state.application_page.saturating_add(1); }

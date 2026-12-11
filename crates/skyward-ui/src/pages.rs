@@ -68,6 +68,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::WallpaperPreview => wallpaper_preview(cx),
         Screen::Browser => browser(cx),
         Screen::Applications => applications(cx),
+        Screen::FileBackup => file_backup(cx),
         Screen::ApplicationDetail => application_detail(cx),
         Screen::Settings => settings(cx),
         Screen::Reboot => reboot(cx),
@@ -2483,6 +2484,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let mut c = page(cx);
     let top = t.m.content_top;
     let tools = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.pick(["备份内部存储文件到U盘", "備份內部儲存檔案至USB", "Back up files to USB"])).icon(PURPLE, Icon::UsbDrive),
         Row::new(l.pick(["应用管理", "應用程式管理", "Applications"])).icon(BLUE, Icon::Layers),
         Row::new(l.pick(FILES)).icon(BLUE, Icon::Folder),
         Row::new(l.pick(TERMINAL)).icon(SLATE, Icon::Terminal),
@@ -2494,6 +2496,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
     ]);
     let out = hits(&tools.rows, &[
+        Action::Open(Screen::FileBackup),
         Action::Open(Screen::Applications),
         Action::Open(Screen::Files),
         Action::Open(Screen::Terminal),
@@ -3693,7 +3696,7 @@ struct FileWords {
 
 fn file_words(task: &FileTask) -> FileWords {
     match task {
-        FileTask::Copy { .. } => FileWords {
+        FileTask::Copy { .. } | FileTask::PersonalBackup { .. } => FileWords {
             verb: ["复制", "複製"],
             done: "copied",
             base: "copy",
@@ -3723,7 +3726,7 @@ pub fn file_job(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let job = s.job.as_ref().expect("the job page shows work on files");
     let path = match &job.task {
-        FileTask::Copy { path, .. } | FileTask::Move { path, .. } | FileTask::Delete { path } => path,
+        FileTask::Copy { path, .. } | FileTask::PersonalBackup { path, .. } | FileTask::Move { path, .. } | FileTask::Delete { path } => path,
     };
     let words = file_words(&job.task);
     let ([hans, hant], done_en, base) = (words.verb, words.done, words.base);
@@ -3734,7 +3737,7 @@ pub fn file_job(cx: &Ctx) -> Frame {
     // counted in entries.
     let (detail, done) = match (job.progress, &job.task) {
         (None, _) => (l.pick(GETTING_READY).to_string(), 0.0),
-        (Some((bytes, _)), FileTask::Copy { .. } | FileTask::Move { .. }) if bytes.1 > 0 => {
+        (Some((bytes, _)), FileTask::Copy { .. } | FileTask::PersonalBackup { .. } | FileTask::Move { .. }) if bytes.1 > 0 => {
             let (did, total) = (fmt::file_size(bytes.0), fmt::file_size(bytes.1));
             (tr!(l, "已{hans} {did}，共 {total}", "已{hant} {did}，共 {total}", "{did} of {total} {done_en}"), share(bytes))
         }
@@ -4396,6 +4399,37 @@ pub fn browser(cx: &Ctx) -> Frame {
         return Frame::new(t, fit(c,t,bottom), out, l.pick(["浏览器", "瀏覽器", "Browser"]), top);
     }
     Frame { caret, ..Frame::new(t, c, out, l.pick(["浏览器", "瀏覽器", "Browser"]), top) }
+}
+
+pub fn file_backup(cx:&Ctx)->Frame {
+    let(t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
+    let mut c=long_page(cx);let top=t.m.content_top;let mut out=Vec::new();let model=&s.file_backup;
+    if let Err(why)=&s.backup_files {let y=widgets::footnote(&mut c,t,f,top,why);return Frame::new(t,fit(c,t,y),out,l.pick(["个人文件备份","個人檔案備份","File backup"]),top);}
+    use crate::file_backup::Filter as F;
+    let filters=[F::All,F::Applications,F::Folders,F::Videos,F::Images,F::Other];
+    let names=[l.pick(["全部","全部","All"]),l.pick(["应用安装包","應用程式安裝包","Apps"]),l.pick(["文件夹","資料夾","Folders"]),l.pick(["视频","影片","Videos"]),l.pick(["图片","圖片","Images"]),l.pick(["其他文件","其他檔案","Other files"])];
+    let tab_rows:Vec<Row>=filters.iter().zip(names).map(|(filter,name)|Row::new(name).trail(Trail::Check(*filter==model.filter))).collect();
+    let tabs=widgets::list(&mut c,t,f,top,&tab_rows);out.extend(hits(&tabs.rows,&filters.map(Action::BackupFilter)));
+    let visible=model.visible_indices();let count=visible.len();let pages=count.div_ceil(30).max(1);let page=model.page.min(pages-1);
+    let status=format!("{} / {} · {} · {}",page+1,pages,count,model.checked.len());
+    let y=widgets::footnote(&mut c,t,f,tabs.bottom,&status);
+    let navigation=widgets::list(&mut c,t,f,y,&[
+        Row::new(l.pick(["上一页","上一頁","Previous page"])),
+        Row::new(l.pick(["下一页","下一頁","Next page"])),
+        Row::new(l.pick(["全选/取消当前类别","全選/取消目前分類","Select / clear category"])),
+    ]);
+    if page>0 {out.push(Hit{rect:navigation.rows[0],action:Action::BackupPage(false)});}
+    if page+1<pages {out.push(Hit{rect:navigation.rows[1],action:Action::BackupPage(true)});}
+    out.push(Hit{rect:navigation.rows[2],action:Action::BackupSelectVisible});
+    let sub:Vec<usize>=visible.into_iter().skip(page*30).take(30).collect();
+    let labels:Vec<String>=sub.iter().map(|i|{let e=&model.entries[*i];format!("{} · {}",e.relative,fmt::bytes(e.bytes))}).collect();
+    let rows:Vec<Row>=labels.iter().zip(&sub).map(|(label,i)|Row::new(label).trail(Trail::Check(model.checked.contains(i)))).collect();
+    let list=widgets::list(&mut c,t,f,navigation.bottom+t.m.card_gap,&rows);
+    out.extend(hits(&list.rows,&sub.iter().map(|i|Action::BackupToggle(*i)).collect::<Vec<_>>()));
+    let bottom=widgets::footnote(&mut c,t,f,list.bottom,l.pick(["文件夹容量在复制前统计；U盘复制尚未完成验证。","資料夾容量於複製前統計；USB複製尚未完成驗證。","Folder sizes are measured before copying; USB copying is not yet validated."]));
+    let button=widgets::button(&mut c,t,f,bottom+t.m.dp(16.0),l.pick(["备份所选到U盘","備份所選至USB","Back up selected to USB"]));
+    out.push(Hit{rect:button,action:Action::StartFileBackup});
+    Frame::new(t,fit(c,t,button.y+button.h),out,l.pick(["个人文件备份","個人檔案備份","File backup"]),top)
 }
 
 fn application_category(l: Lang, category: &skyward_app_records::Category) -> &'static str {
