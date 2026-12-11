@@ -1,6 +1,7 @@
 //! Read-only package records. No installation or removal operations.
 mod abx;
 pub mod loader;
+pub mod apk_group;
 pub mod quarantine;
 use anyhow::{bail, ensure, Result};
 use quick_xml::{events::Event, Reader};
