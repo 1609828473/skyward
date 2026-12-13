@@ -7,6 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 mod avb;
+mod described;
 
 use skyward_bootimg::{BootImage, Ramdisk};
 
@@ -19,9 +20,6 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// The commands carry the paths and lists they were given; the largest is a
-// few hundred bytes, which is the one copy clap parses into either way.
-#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Print an image's header and the files in its ramdisk.
     List { image: PathBuf },
@@ -50,10 +48,6 @@ enum Cmd {
         /// phone or a full update package holds it, ending in its AVB footer.
         #[arg(long)]
         stock: PathBuf,
-        /// Rebuild a saved Skyward image for the same device, replacing its
-        /// existing program, configuration and assets.
-        #[arg(long)]
-        update_skyward: bool,
         /// Skyward built for the device (aarch64-linux-android).
         #[arg(long)]
         binary: PathBuf,
@@ -62,9 +56,6 @@ enum Cmd {
         /// statically.
         #[arg(long)]
         system_init: PathBuf,
-        /// A statically linked AArch64 Bash for ROM install scripts.
-        #[arg(long)]
-        bash: PathBuf,
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
         config: PathBuf,
@@ -77,21 +68,6 @@ enum Cmd {
         /// The monospaced typeface's licence, which goes with it.
         #[arg(long)]
         mono_license: PathBuf,
-        /// A firmware file to put where the kernel's own loader finds it
-        /// before its first driver probe: name=local-file. The loader reads
-        /// /lib/firmware before it asks anyone else, and the motor's driver
-        /// probes in early-init, before a recovery starts, so that is where
-        /// the file has to be.
-        #[arg(long = "firmware")]
-        firmware: Vec<String>,
-        /// A module to put in the recovery's module directory, as
-        /// name.ko=local-file. It must match the recovery kernel, not merely
-        /// the installed system's vendor_dlkm.
-        #[arg(long = "module")]
-        modules: Vec<String>,
-        /// Required when the device config starts the Thales OMAPI bridge.
-        #[arg(long)]
-        omapi: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -108,12 +84,26 @@ enum Cmd {
         /// Where to write the stock recovery image.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Another partition to take from the same package, such as odm.
-        /// It is written beside --out, named <partition>.img.
-        #[arg(long, requires = "out")]
-        partition: Option<String>,
     },
-
+    /// Take what a device's own partitions say of the programs they carry
+    /// out of its stock build's full update package on its server: the
+    /// init scripts, the service descriptions, the accounts and the build
+    /// properties of each partition that carries such programs, written
+    /// under `out` as the partition and then the path in it. Only the
+    /// parts of the package that hold these files are downloaded, each
+    /// checked against the package's own sum of it.
+    Described {
+        /// The device configuration, devices/<codename>.toml.
+        #[arg(long)]
+        config: PathBuf,
+        /// A partition to take them out of; vendor, odm and system_ext
+        /// when none is named.
+        #[arg(long = "partition")]
+        partitions: Vec<String>,
+        /// The folder to write the files under, which is not there yet.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -135,7 +125,7 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, update_skyward, binary, system_init, bash, config, font, mono, mono_license, firmware, modules, omapi, out } => {
+        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
@@ -145,22 +135,7 @@ fn main() -> Result<()> {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            let device = skyward_config::DeviceConfig::load(&config)?;
-            match rd.find(paths::CONFIG) {
-                Some(previous) => {
-                    ensure!(update_skyward, "this image already contains Skyward; use --update-skyward to rebuild it explicitly");
-                    let old = skyward_config::DeviceConfig::parse(std::str::from_utf8(&previous.data)?)?;
-                    ensure!(old.device.codename == device.device.codename, "the saved Skyward image is for {}, but the config is for {}", old.device.codename, device.device.codename);
-                }
-                None => ensure!(!update_skyward, "--update-skyward requires an existing Skyward image"),
-            }
-            if device.services.iter().any(|s| s.path == "/skyward/omapi-bridge") {
-                let bridge = omapi.context("this device requires --omapi pointing to the built Thales OMAPI bridge")?;
-                put(&mut rd, "skyward/omapi-bridge", 0o755, read(&bridge)?, update_skyward)?;
-                put(&mut rd, "skyward/omapi.xml", 0o644, OMAPI_MANIFEST.to_vec(), update_skyward)?;
-            } else {
-                ensure!(omapi.is_none(), "this device configuration does not use the OMAPI bridge");
-            }
+            skyward_config::DeviceConfig::load(&config)?;
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
@@ -169,32 +144,17 @@ fn main() -> Result<()> {
             for command in paths::COMMANDS {
                 rd.link(command, recovery)?;
             }
-            let shell = read(&bash)?;
-            static_bash(&shell)?;
-            put(&mut rd, paths::BASH, 0o755, shell, update_skyward)?;
-            rd.link(paths::BASH_LINK, "/system/bin/bash")?;
-            put(&mut rd, paths::BASH_LICENSE, 0o644, include_bytes!("../../../tools/bash/COPYING").to_vec(), update_skyward)?;
-            put(&mut rd, paths::SYSTEM_INIT, 0o755, read(&system_init)?, update_skyward)?;
-            put(&mut rd, paths::CONFIG, 0o644, read(&config)?, update_skyward)?;
-            put(&mut rd, paths::FONT, 0o644, read(&font)?, update_skyward)?;
-            put(&mut rd, paths::MONO, 0o644, read(&mono)?, update_skyward)?;
-            put(&mut rd, paths::MONO_LICENSE, 0o644, read(&mono_license)?, update_skyward)?;
-            for file in firmware {
-                let (name, from) = file.split_once('=').with_context(|| "--firmware takes name=local-file")?;
-                ensure!(!name.is_empty() && !name.starts_with('/') && !name.contains(".."), "{name} is not a firmware name");
-                put(&mut rd, &format!("lib/firmware/{name}"), 0o644, read(&PathBuf::from(from))?, update_skyward)?;
-            }
-            for file in modules {
-                let (name, from) = file.split_once('=').with_context(|| "--module takes name.ko=local-file")?;
-                ensure!(name.ends_with(".ko") && !name.contains('/') && !name.contains(".."), "{name} is not a module name");
-                put(&mut rd, &format!("lib/modules/{name}"), 0o644, read(&PathBuf::from(from))?, update_skyward)?;
-            }
+            rd.add(paths::SYSTEM_INIT, 0o755, read(&system_init)?)?;
+            rd.add(paths::CONFIG, 0o644, read(&config)?)?;
+            rd.add(paths::FONT, 0o644, read(&font)?)?;
+            rd.add(paths::MONO, 0o644, read(&mono)?)?;
+            rd.add(paths::MONO_LICENSE, 0o644, read(&mono_license)?)?;
             // A stock ramdisk may run logd without any scheduling profiles,
             // and logd stops as soon as it cannot find the one it asks for.
             if rd.find(paths::TASK_PROFILES).is_none() {
                 rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
             }
-            put(&mut rd, paths::MTP_RC, 0o644, MTP_RC.to_vec(), update_skyward)?;
+            rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
             // On an unlocked device adbd keeps root when ro.secure is 0 and
             // lets any computer in without authorization when ro.adb.secure is
             // 0; init lets a later line of a property file override an earlier
@@ -210,35 +170,28 @@ fn main() -> Result<()> {
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode()?;
             let bytes = img.to_bytes()?;
-            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes))?)
+            // The bootloader holds the rollback index of each partition
+            // against the one stored on the phone: the stock recovery set
+            // the bar the built recovery has to keep up with, as an index
+            // below it is refused as a rollback even unlocked.
+            let rollback_index = avb::stock_rollback_index(&std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?)
+                .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
+            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
         }
-        Cmd::Stock { config, out, partition } => {
+        Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
             println!("version={}\npackage={}\nrecovery={}", stock.version, stock.package, stock.recovery);
-            match (out, partition) {
-                (Some(out), partition) => take_stock_recovery(&stock, &out, partition.as_deref()),
-                (None, _) => Ok(()),
+            match out {
+                Some(out) => take_stock_recovery(&stock, &out),
+                None => Ok(()),
             }
         }
+        Cmd::Described { config, partitions, out } => {
+            let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+            let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
+            described::take(&stock.package, &partitions, &out)
+        }
     }
-}
-
-/// Refuse a shell that depends on a loader outside the recovery ramdisk.
-fn static_bash(bytes: &[u8]) -> Result<()> {
-    ensure!(bytes.len() >= 64 && &bytes[..7] == b"\x7fELF\x02\x01\x01", "Bash must be a little-endian ELF64 program");
-    let u16_at = |at| u16::from_le_bytes(bytes[at..at + 2].try_into().expect("a checked ELF header"));
-    let u64_at = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("a checked ELF header"));
-    ensure!(u16_at(18) == 183 && matches!(u16_at(16), 2 | 3), "Bash must be an AArch64 executable");
-    let start = usize::try_from(u64_at(32)).context("Bash program header offset")?;
-    let stride = usize::from(u16_at(54));
-    let count = usize::from(u16_at(56));
-    let end = stride.checked_mul(count).and_then(|size| start.checked_add(size)).context("Bash program headers overflow")?;
-    ensure!(stride >= 56 && count > 0 && start >= 64 && end <= bytes.len(), "Bash has invalid program headers");
-    for entry in bytes[start..end].chunks_exact(stride) {
-        let kind = u32::from_le_bytes(entry[..4].try_into().expect("a checked program header"));
-        ensure!(!matches!(kind, 2 | 3), "Bash must be static, with no interpreter or dynamic libraries");
-    }
-    Ok(())
 }
 
 /// The partition a recovery is made on, as a full update package names it.
@@ -247,17 +200,13 @@ const RECOVERY: &str = "recovery";
 /// Take the recovery partition out of the stock build's full update package
 /// on its server, reading only what that partition takes of it, and write it
 /// to `out` once its SHA-256 is the one the configuration names.
-fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path, other: Option<&str>) -> Result<()> {
-    if let Some(name) = other {
-        ensure!(!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') && name != RECOVERY, "{name} is not a separate partition name");
-    }
+fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> {
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
     // Taken out beside where it goes, so it is moved there whole.
     let work = tempfile::Builder::new().prefix(".stock").tempdir_in(parent).with_context(|| format!("make a folder in {}", parent.display()))?;
     let payload = unpayload::Payload::open_url(&stock.package).with_context(|| format!("open {}", stock.package))?;
-    let partitions = std::iter::once(RECOVERY.into()).chain(other.map(str::to_owned)).collect();
-    let options = unpayload::ExtractOptions { output_dir: work.path().to_path_buf(), partitions, ..Default::default() };
+    let options = unpayload::ExtractOptions { output_dir: work.path().to_path_buf(), partitions: vec![RECOVERY.into()], ..Default::default() };
     let report = |event: unpayload::Event<'_>| match event {
         unpayload::Event::Started { partitions } => {
             for (name, bytes) in partitions {
@@ -269,15 +218,9 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path, other: Option<
     };
     let taken = payload.extract(&options, &report).with_context(|| format!("take {RECOVERY} out of {}", stock.package))?;
     let image = taken.iter().find(|i| i.partition == RECOVERY).with_context(|| format!("{} holds no {RECOVERY} partition", stock.package))?;
-    let sum: String = image.sha256.as_deref().context("the package's own sum of the image was not checked")?.iter().map(|b| format!("{b:02x}")).collect();
+    let sum = hex::encode(image.sha256.as_deref().context("the package's own sum of the image was not checked")?);
     ensure!(sum == stock.recovery, "the {RECOVERY} partition in {} has the SHA-256 {sum}, where the configuration names {}", stock.package, stock.recovery);
     std::fs::rename(&image.path, out).with_context(|| format!("move {} to {}", image.path.display(), out.display()))?;
-    if let Some(partition) = other {
-        let extra = taken.iter().find(|i| i.partition == partition).with_context(|| format!("{} holds no {partition} partition", stock.package))?;
-        let target = out.parent().unwrap_or(Path::new(".")).join(format!("{partition}.img"));
-        std::fs::rename(&extra.path, &target).with_context(|| format!("move {} to {}", extra.path.display(), target.display()))?;
-        println!("wrote {} ({} bytes)", target.display(), extra.size);
-    }
     println!("wrote {} ({} bytes), its SHA-256 the one the configuration names", out.display(), image.size);
     Ok(())
 }
@@ -314,18 +257,9 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
 /// profiles do, only the timer slack applies here.
 const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
 
-/// The init rules that give the USB port file transfer beside adb, which a
-/// stock recovery does not offer.
+/// The init rules that give the USB port file transfer, beside adb or
+/// alone, which a stock recovery does not offer.
 const MTP_RC: &[u8] = include_bytes!("mtp.rc");
-const OMAPI_MANIFEST: &[u8] = include_bytes!("../../../tools/omapi-bridge/manifest-omapi.xml");
-
-fn put(rd: &mut Ramdisk, name: &str, mode: u32, bytes: Vec<u8>, update: bool) -> Result<()> {
-    if update && rd.find(name).is_some() {
-        rd.replace(name, bytes)
-    } else {
-        rd.add(name, mode, bytes)
-    }
-}
 
 /// A property file without the lines that set any of `names`.
 fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
@@ -376,30 +310,6 @@ fn list(image: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bash_must_run_without_the_installed_systems_loader() {
-        let mut elf = vec![0u8; 120];
-        elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
-        elf[18..20].copy_from_slice(&183u16.to_le_bytes());
-        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
-        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
-        elf[56..58].copy_from_slice(&1u16.to_le_bytes());
-        elf[64..68].copy_from_slice(&1u32.to_le_bytes());
-        static_bash(&elf).unwrap();
-        for kind in [2u32, 3] {
-            elf[64..68].copy_from_slice(&kind.to_le_bytes());
-            assert!(static_bash(&elf).is_err(), "no dynamic section or interpreter");
-        }
-        elf[64..68].copy_from_slice(&1u32.to_le_bytes());
-        elf[18..20].copy_from_slice(&62u16.to_le_bytes());
-        assert!(static_bash(&elf).is_err(), "no host executable");
-        elf[18..20].copy_from_slice(&183u16.to_le_bytes());
-        elf[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert!(static_bash(&elf).is_err(), "no overflowing headers");
-        assert!(static_bash(b"#!/sbin/sh\n").is_err());
-    }
 
     #[test]
     fn the_lines_that_set_a_name_are_the_only_ones_left_out() {

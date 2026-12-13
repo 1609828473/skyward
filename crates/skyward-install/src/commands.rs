@@ -13,7 +13,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 
-pub mod avbctl;
+mod avbctl;
 mod resetprop;
 mod sevenzip;
 mod unzip;

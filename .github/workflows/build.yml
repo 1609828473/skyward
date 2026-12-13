@@ -1,9 +1,7 @@
 name: Build
 
-# Every push is linted and tested, and the recovery is built for every
-# device in devices/, each image zipped. A tag starting with v publishes
-# those zips as a release, each shown as the phone it is for. Run by hand,
-# it can build for one device alone.
+# Every push is linted and tested, and the Xiaomi 15 (dada) recovery is
+# built and zipped. A tag starting with v publishes that image as a release.
 on:
   push:
     branches: ["**"]
@@ -19,9 +17,27 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  SKYWARD_BUILDER: ${{ github.repository_owner }}
 
 jobs:
+  # A release goes by its tag to whoever downloads it, and a build by the
+  # version built into it, which is what it holds against the newest
+  # release's tag when it looks for an update: a tag naming another
+  # version than the one built would have every phone find an update in
+  # the very build it runs. Such a tag publishes nothing.
+  tag:
+    name: Check that the tag names the version built
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Hold the tag against the workspace's version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
+            exit 1
+          fi
+
   check:
     name: Lint and test
     runs-on: ubuntu-24.04
@@ -33,34 +49,14 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
       - name: Lint what runs on the phone
-        run: cargo ndk -t arm64-v8a --platform 30 clippy --locked -p skyward -p skyward-install -p skyward-systems -p skyward-system-init -- -D warnings
+        run: cargo ndk -t arm64-v8a --platform 30 clippy --locked --workspace --all-targets -- -D warnings
 
   tools:
-    name: Build and pack Xiaomi 15 (dada)
-    permissions:
-      contents: write
-    needs: check
+    name: Build the recovery service and the packer
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: Install browser build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-      - name: Validate release version
-        if: github.ref_type == 'tag'
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          python3 - <<'PY'
-          import os, tomllib
-          with open('Cargo.toml', 'rb') as source:
-              version = tomllib.load(source)['workspace']['package']['version']
-          expected = 'v' + version
-          if os.environ['RELEASE_TAG'] != expected:
-              raise SystemExit(f'Release tag must match binary version: {expected}')
-          PY
       - name: Build the recovery service for the phone
         run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
       # It runs as a second system's first program, before any library is
@@ -71,36 +67,49 @@ jobs:
         run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
       - name: Build the packer
         run: cargo build --locked --release -p skyward-pack
-      - name: Set up Android SDK command-line tools
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'build-tools;37.0.0'
-          log-accepted-android-sdk-licenses: false
-      - name: Build the OMAPI bridge
-        run: |
-          sdkmanager "build-tools;37.0.0"
-          bash tools/omapi-bridge/build.sh
-      - name: Build the static Bash used by ROM install scripts
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu bison
-          bash tools/bash/build.sh
       - name: Gather them
         run: |
-          mkdir -p release-tools
-          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack release-tools/
-          cp tools/omapi-bridge/out/omapi-bridge release-tools/omapi-helper
-          cp target/system-init/aarch64-linux-android/release/system-init release-tools/
-          cp tools/bash/out/bash release-tools/
-      - name: Use tools built on this runner
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  devices:
+    name: List the devices
+    runs-on: ubuntu-24.04
+    outputs:
+      devices: ${{ steps.list.outputs.devices }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
         run: |
-          for binary in skyward skyward-pack omapi-helper system-init bash; do
-            test -s "release-tools/$binary"
-            chmod +x "release-tools/$binary"
-          done
+          test -f devices/dada.toml
+          echo 'devices=["dada"]' >> "$GITHUB_OUTPUT"
+
+  recovery:
+    name: Recovery for ${{ matrix.device }}
+    needs: [tools, devices]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(needs.devices.outputs.devices) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - name: Make the tools runnable
+        run: chmod +x tools/skyward tools/skyward-pack
       - name: Read the stock build the recovery is made on
         id: stock
-        run: release-tools/skyward-pack stock --config "devices/dada.toml" >> "$GITHUB_OUTPUT"
+        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
       - name: Restore the stock recovery
         id: cache
         uses: actions/cache@v6
@@ -111,7 +120,7 @@ jobs:
       # which is several gigabytes in all.
       - name: Take the recovery partition out of the stock package
         if: steps.cache.outputs.cache-hit != 'true'
-        run: release-tools/skyward-pack stock --config "devices/dada.toml" --out stock/recovery.img
+        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
       - name: Check the stock recovery
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
@@ -119,17 +128,15 @@ jobs:
       - name: Pack the recovery
         id: pack
         env:
-          DEVICE: dada
+          DEVICE: ${{ matrix.device }}
           STOCK: ${{ steps.stock.outputs.version }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-$DEVICE-$STOCK"
           mkdir out
-          omapi=()
-          if [ "$DEVICE" = dada ]; then omapi=(--omapi release-tools/omapi-helper); fi
-          release-tools/skyward-pack recovery --stock stock/recovery.img --binary release-tools/skyward --system-init release-tools/system-init --bash release-tools/bash --config "devices/$DEVICE.toml" \
-            --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
-            --mono-license resources/fonts/KirkMono-OFL.txt "${omapi[@]}" --out "out/$name.img"
+          tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
+            --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # The image is the whole partition, flashed as it is, and most of it
       # is the room the recovery leaves empty; it is handed out zipped.
@@ -139,21 +146,45 @@ jobs:
           NAME: ${{ steps.pack.outputs.name }}
         run: zip -9 "$NAME.zip" "$NAME.img"
       # The artifact takes the zip's name.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.pack.outputs.name }}
           path: out/${{ steps.pack.outputs.name }}.zip
+          archive: false
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish versioned recovery release
-        if: github.ref_type == 'tag'
+  release:
+    name: Publish the release
+    if: github.ref_type == 'tag'
+    needs: [tag, check, recovery]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # The devices' configurations say which phone each zip is for.
+      - uses: actions/checkout@v7
+      # Each artifact is a zip, which the download keeps whole under its
+      # name, as it is handed out.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: skyward-*
+          path: images
+          merge-multiple: true
+          skip-decompress: true
+      - name: Sum the zips
+        working-directory: images
+        run: sha256sum -- *.zip > SHA256SUMS
+      # Each zip shows on the release as the phone it is for, its model and
+      # then its codename, which is how people look for theirs; a device
+      # whose zip is missing stops the release.
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          NAME: ${{ steps.pack.outputs.name }}
         run: |
-          cd out
-          sha256sum "$NAME.zip" > SHA256SUMS
-          gh release create "$RELEASE_TAG" "$NAME.zip" SHA256SUMS --verify-tag --title "$RELEASE_TAG · Xiaomi 15 (dada)" --generate-notes --latest
+          zips=()
+          config=devices/dada.toml
+          model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
+          zip=$(ls images/skyward-"$GITHUB_REF_NAME"-dada-*.zip)
+          zips+=("$zip#$model (dada)")
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS

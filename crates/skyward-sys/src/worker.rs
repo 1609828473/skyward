@@ -134,7 +134,9 @@ impl<E> Drop for Worker<E> {
     /// Whoever holds the worker lets it go once its work has ended, or
     /// has been told to.
     fn drop(&mut self) {
-        if self.thread.take().is_some_and(|thread| thread.join().is_err()) {
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
             panic!("the {} thread panicked", self.name);
         }
     }

@@ -516,10 +516,6 @@ pub mod kms {
 
     impl KmsSurface {
         pub fn open(path: &str) -> Result<Self> {
-            Self::open_with_spr(path, None)
-        }
-
-        pub fn open_with_spr(path: &str, panel_spr: Option<&[u8; 304]>) -> Result<Self> {
             let card = open_card(path)?;
             let res = card.resource_handles().context("read KMS resources")?;
 
@@ -668,12 +664,7 @@ pub mod kms {
             // A panel whose sub-pixel rendering is the display processor's
             // has it set up with each mode set: this one, the switch to the
             // fastest refresh, and each time the display comes on again.
-            let spr = if let Some(data) = panel_spr {
-                let name = "SDE_SPR_INIT_CFG_V2";
-                let id = crtc_props.handle(name)?;
-                let setup = card.create_property_blob(data).context("create panel SPR v2 blob")?;
-                Some((id, setup, name))
-            } else { match conn_props.get("capabilities") {
+            let spr = match conn_props.get("capabilities") {
                 Ok((_, caps)) => {
                     let text = card.get_property_blob(caps).context("read capabilities")?;
                     match spr::pack_type(&String::from_utf8_lossy(&text)) {
@@ -689,7 +680,7 @@ pub mod kms {
                     }
                 }
                 Err(_) => None,
-            } };
+            };
             if let Some((id, setup, _)) = spr {
                 req.add_property(crtc, id, setup);
             }
@@ -721,37 +712,15 @@ pub mod kms {
             let fastest = (mode.vrefresh() != preferred.vrefresh()).then_some(blob);
 
             let ids: Vec<u32> = planes.iter().map(|p| u32::from(p.0)).collect();
-            // What the connector and the CRTC were left holding, read back: the
-            // link's own settings are the driver's, and a sub-pixel block that
-            // was asked for but did not arrive is worth telling apart from one
-            // that did. This line is the only place a phone with the pages up
-            // can say either.
-            let link = match Props::read(&card, conn.handle()) {
-                Ok(props) => ["dsc_mode", "bpp_mode", "frame_trigger_mode"]
-                    .into_iter()
-                    .filter_map(|name| props.value(name).ok().map(|value| format!("{name}={value}")))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                Err(_) => String::from("?"),
-            };
-            let held = match &spr {
-                Some((_, _, name)) => {
-                    let value = Props::read(&card, crtc).ok().and_then(|props| props.value(name).ok()).unwrap_or(0);
-                    match card.get_property_blob(value) {
-                        Ok(blob) if !blob.is_empty() => format!("{name}, {} bytes held", blob.len()),
-                        _ => format!("{name}, nothing held"),
-                    }
-                }
-                None => String::from("-"),
-            };
             let summary = format!(
-                "{:?} connector {} mode {:?} {w}x{h} {} Hz, crtc {}, planes {ids:?} {:?}, link {link}, sub-pixel rendering {held}",
+                "{:?} connector {} mode {:?} {w}x{h} {} Hz, crtc {}, planes {ids:?} {:?}{}",
                 conn.interface(),
                 u32::from(conn.handle()),
                 mode.name(),
                 mode.vrefresh(),
                 u32::from(crtc),
-                fourcc
+                fourcc,
+                spr.as_ref().map(|(_, _, name)| format!(", sub-pixel rendering through {name}")).unwrap_or_default()
             );
             let spr = spr.map(|(id, setup, _)| (id, setup));
             let lp = match conn_props.get("LP") {

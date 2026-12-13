@@ -1,4 +1,3 @@
-pub mod aod;
 pub mod app;
 pub mod canvas;
 pub mod charge;
@@ -13,15 +12,16 @@ pub mod geom;
 pub mod glow;
 pub mod icons;
 pub mod lang;
+pub mod line;
 pub mod motion;
 pub mod pages;
 pub mod search;
 pub mod settings;
+pub mod slots;
 pub mod sprite;
-#[cfg(any(target_os = "android", test))]
-pub mod spr;
 pub mod surface;
 pub mod term;
+pub(crate) mod texts;
 pub mod theme;
 pub mod widgets;
 
@@ -33,9 +33,3 @@ pub use lang::Lang;
 pub use pages::Ctx;
 pub use surface::Surface;
 pub use theme::Theme;
-
-pub mod wallpaper;
-
-pub mod browser_state;
-
-pub mod file_backup;

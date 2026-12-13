@@ -1,35 +1,21 @@
-//! A newer build of Skyward, as its release carries it: the image itself,
-//! or the one-entry zip an older release wrapped it in, checked to be
-//! Skyward for this phone, and the recovery partitions it goes into, those
-//! of the slot that starts next and of any other slot that holds Skyward.
+//! A newer build of Skyward, as its release zips it: the image in the zip,
+//! checked to be Skyward for this phone, and the recovery partitions it
+//! goes into, those of the slot that starts next and of any other slot
+//! that holds Skyward.
 
 use crate::image;
 use anyhow::{ensure, Context, Result};
 use skyward_vab::Slot;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 
 const PARTITION: &str = "recovery";
 
-/// What a boot image starts with, which is what tells one from a zip.
-const ANDROID_MAGIC: &[u8] = b"ANDROID!";
-
-/// The image the file at `path` holds, read whole. A release puts the image
-/// on GitHub as it is, and the releases before 0.2.1 wrapped it in a zip of
-/// its own; both are read here, so a phone on either kind of release can go
-/// to the other.
+/// The image the zip at `path` holds, its only entry, read whole.
 pub fn unzip(path: &Path) -> Result<Vec<u8>> {
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut start = [0u8; 8];
-    let read = file.read(&mut start).with_context(|| format!("read {}", path.display()))?;
-    if read == ANDROID_MAGIC.len() && start == ANDROID_MAGIC {
-        let mut image = Vec::new();
-        image.extend_from_slice(&start);
-        file.read_to_end(&mut image).with_context(|| format!("read {}", path.display()))?;
-        return Ok(image);
-    }
-    let mut zip = zip::ZipArchive::new(file).with_context(|| format!("read {} as an image or a zip", path.display()))?;
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut zip = zip::ZipArchive::new(file).with_context(|| format!("read {} as a zip", path.display()))?;
     ensure!(zip.len() == 1, "{} holds {} entries, and a release's zip holds its image alone", path.display(), zip.len());
     let mut entry = zip.by_index(0).context("open the image in the zip")?;
     ensure!(entry.name().ends_with(".img"), "the zip holds {}, which is not an image", entry.name());
@@ -38,11 +24,17 @@ pub fn unzip(path: &Path) -> Result<Vec<u8>> {
     Ok(image)
 }
 
+/// The phone the Skyward in `image` is packed for, by its codename; none
+/// where the image is no Skyward recovery.
+pub fn made_for<R: Read + Seek>(image: &mut R) -> Result<Option<String>> {
+    let Some(config) = image::device_config(image).context("look into the image")? else { return Ok(None) };
+    let config = std::str::from_utf8(&config).context("the image's device configuration is not text")?;
+    skyward_config::codename(config).context("read the image's device configuration").map(Some)
+}
+
 /// Check that `image` is Skyward, packed for the phone `codename` names.
 pub fn check(image: &[u8], codename: &str) -> Result<()> {
-    let config = image::device_config(&mut Cursor::new(image)).context("look into the image")?.context("the image is not Skyward")?;
-    let config = std::str::from_utf8(&config).context("the image's device configuration is not text")?;
-    let named = skyward_config::codename(config).context("read the image's device configuration")?;
+    let named = made_for(&mut Cursor::new(image))?.context("the image is not Skyward")?;
     ensure!(named == codename, "the image is Skyward for {named}, not for {codename}");
     Ok(())
 }
@@ -89,22 +81,17 @@ mod tests {
     }
 
     #[test]
-    fn the_image_a_release_carries_is_taken_whole_zipped_or_not() {
+    fn the_image_in_a_releases_zip_is_taken_whole() {
         let image = skyward_for("ishtar");
         let zip = zipped(&[("skyward-v0.1.4-ishtar-OS3.0.308.0.WMACNXM.img", &image)]);
-        assert_eq!(unzip(zip.path()).unwrap(), image, "the older kind of release, which zipped it");
+        assert_eq!(unzip(zip.path()).unwrap(), image);
         let two = zipped(&[("a.img", &image), ("b.img", &image)]);
         assert!(unzip(two.path()).is_err(), "a zip with more than the image");
         let other = zipped(&[("notes.txt", b"not an image")]);
         assert!(unzip(other.path()).is_err());
-        // What this fork's releases carry: the image itself, unzipped.
-        let plain = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(plain.path(), &image).unwrap();
-        assert_eq!(unzip(plain.path()).unwrap(), image);
-        // Neither an image nor a zip is refused rather than read as nonsense.
-        let nothing = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(nothing.path(), b"not an image at all").unwrap();
-        assert!(unzip(nothing.path()).is_err());
+        let unzipped = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(unzipped.path(), &image).unwrap();
+        assert!(unzip(unzipped.path()).is_err(), "an image that is not zipped");
     }
 
     #[test]
