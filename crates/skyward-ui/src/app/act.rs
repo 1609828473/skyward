@@ -7,6 +7,26 @@ impl App {
     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
+            Action::AskRemoveRootModule => {
+                if let Some(m) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module))
+                    && !m.pending_update && !m.pending_removal
+                {
+                    self.state.remove_root_module = Some(m.clone());
+                    self.state.confirm = 0.0;
+                    self.refresh();
+                }
+            }
+            Action::ToggleRootModule => {
+                if let Some(m) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module))
+                    && m.problem.is_none() && !m.pending_update && !m.pending_removal
+                { return vec![Effect::SetRootModule { expected: m.clone(), enabled: m.disabled }]; }
+            }
+            Action::RefreshRootModules => return vec![Effect::ReadRootModules],
+            Action::RootModuleDetail(index) => {
+                self.state.remove_root_module = None;
+                self.state.selected_root_module = index;
+                self.open(Screen::RootModuleDetail);
+            }
             Action::Open(s) => {
                 if s == Screen::Search && self.screen() == Screen::Home && !self.split_active() {
                     // The bar moves up from where it stands unfolded: a
@@ -920,6 +940,13 @@ impl App {
                 } else {
                     fx.push(restore);
                 }
+            }
+            Confirm::RemoveRootModule => {
+                if self.screen() == Screen::RootModuleDetail
+                    && let Some(expected) = self.state.remove_root_module.take()
+                    && self.state.root_modules.as_ref().ok()
+                        .and_then(|rows| rows.get(self.state.selected_root_module)) == Some(&expected)
+                { fx.push(Effect::RemoveRootModule { expected }); }
             }
             Confirm::DeleteBackup => {
                 let (entry, _) = self.state.restore.as_ref().expect("the restore page shows a backup");

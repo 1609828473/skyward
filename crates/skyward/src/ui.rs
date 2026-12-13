@@ -2951,6 +2951,41 @@ impl Pages<'_> {
                 self.installer.as_ref().context("no installer holds an image")?.flash(partition, pick.slots(place, slot));
             }
             Effect::Cancel => self.cancel_install(now)?,
+            Effect::RemoveRootModule { expected } => {
+                let root = Path::new("/data/adb/modules");
+                let updates = Path::new("/data/adb/modules_update");
+                let result = if self.app.state.data.storage_open() {
+                    skyward_modules::root_manager::request_removal(root, updates, &expected)
+                } else { Err(anyhow!("Decrypt data first")) };
+                let message = match result {
+                    Ok(()) => "已安排卸载，重启后由 Root 管理器处理 / Removal scheduled for reboot".to_string(),
+                    Err(e) => format!("{e:#}"),
+                };
+                self.app.state.root_modules = skyward_modules::root_manager::scan(root, updates).map_err(|e| format!("{e:#}"));
+                self.app.report(&message, now);
+                self.app.refresh();
+            }
+            Effect::SetRootModule { expected, enabled } => {
+                let root = Path::new("/data/adb/modules");
+                let updates = Path::new("/data/adb/modules_update");
+                let result = if self.app.state.data.storage_open() {
+                    skyward_modules::root_manager::set_enabled(root, updates, &expected, enabled)
+                } else { Err(anyhow!("Decrypt data first")) };
+                let message = match result {
+                    Ok(()) => "已保存，重启系统后生效 / Saved; reboot to apply".to_string(),
+                    Err(e) => format!("{e:#}"),
+                };
+                self.app.state.root_modules = skyward_modules::root_manager::scan(root, updates).map_err(|e| format!("{e:#}"));
+                self.app.report(&message, now);
+                self.app.refresh();
+            }
+            Effect::ReadRootModules => {
+                self.app.state.root_modules = if self.app.state.data.storage_open() {
+                    skyward_modules::root_manager::scan(Path::new("/data/adb/modules"), Path::new("/data/adb/modules_update"))
+                        .map_err(|e| format!("{e:#}"))
+                } else { Err("请先解密 data / Decrypt data first".into()) };
+                self.app.refresh();
+            }
             Effect::ReadMounts => self.app.set_mounts(self.mounts()),
             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),

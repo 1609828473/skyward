@@ -70,6 +70,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Reboot => reboot(cx),
         Screen::Wipe => wipe(cx),
         Screen::FactoryReset => reset(cx),
+        Screen::RootModules => root_modules(cx),
+        Screen::RootModuleDetail => root_module_detail(cx),
         Screen::Mount => mount(cx),
         Screen::Install => install(cx),
         Screen::Choose(place) => choose(cx, place),
@@ -136,6 +138,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::Flash => (confirm::FLASH, true),
         Confirm::Backup => (confirm::BACK_UP, false),
         Confirm::Restore => (confirm::RESTORE, true),
+        Confirm::RemoveRootModule => (confirm::DELETE, true),
         Confirm::Slot => (confirm::SWITCH, true),
         Confirm::FactoryReset => {
             let label = match s.reset_keep {
@@ -2322,6 +2325,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let tools = widgets::list(&mut c, t, f, top, &[
         Row::new(l.pick(texts::page::FILES)).icon(BLUE, Icon::Folder),
         Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
+        Row::new(l.among("模块管理", "模組管理", "Root modules")).icon(GREEN, Icon::Layers),
         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
@@ -2330,6 +2334,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let out = hits(&tools.rows, &[
         Action::Open(Screen::Files),
         Action::Open(Screen::Terminal),
+        Action::Open(Screen::RootModules),
         Action::Open(Screen::Relabel),
         Action::Open(Screen::Filesystems),
         Action::Open(Screen::Logs),
@@ -4142,6 +4147,83 @@ pub fn unhandled(cx: &Ctx) -> Frame {
     let y = widgets::section(&mut c, t, f, y, l.pick(texts::common::ACTIONS));
     afterwards(&mut c, t, f, l, y, true, &mut out);
     Frame { back: false, ..Frame::new(t, c, out, l.pick(texts::unhandled::TITLE), top) }
+}
+
+fn root_module_status(m: &skyward_modules::root_manager::Entry, l: Lang) -> String {
+    let mut status = Vec::new();
+    if m.problem.is_some() { status.push(l.among("元数据异常", "中繼資料異常", "Invalid metadata")); }
+    if m.pending_removal { status.push(l.among("待移除", "待移除", "Pending removal")); }
+    if m.pending_update { status.push(l.among("待更新", "待更新", "Pending update")); }
+    status.push(if m.disabled { l.among("已禁用", "已停用", "Disabled") } else { l.among("未禁用", "未停用", "Not disabled") });
+    status.join(" · ")
+}
+pub fn root_modules(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let refresh = widgets::list(&mut c, t, f, top, &[Row::new(l.among("刷新模块列表", "重新整理模組", "Refresh modules"))]);
+    out.extend(hits(&refresh.rows, &[Action::RefreshRootModules]));
+    let mut y = refresh.bottom;
+    match &s.root_modules {
+        Err(why) => {
+            y = widgets::footnote(&mut c, t, f, y, why);
+            let unlock = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::DECRYPT))]);
+            out.extend(hits(&unlock.rows, &[Action::Open(Screen::Decrypt)]));
+            y = unlock.bottom;
+        }
+        Ok(modules) => {
+            let summary = format!("{}: {}", l.among("模块总数", "模組總數", "Modules"), modules.len());
+            y = widgets::footnote(&mut c, t, f, y, &summary);
+            for (index, m) in modules.iter().enumerate() {
+                let status = root_module_status(m, l);
+                let row = widgets::list(&mut c, t, f, y, &[Row::new(&m.name).subtitle(&status)]);
+                out.extend(hits(&row.rows, &[Action::RootModuleDetail(index)]));
+                y = row.bottom;
+            }
+        }
+    }
+    y = widgets::footnote(&mut c, t, f, y, l.among("点击查看详情和启停；标记状态不代表本次启动已加载。", "點擊檢視詳情與啟停；標記不代表已載入。", "Open details to enable or disable; marker state does not indicate loaded modules."));
+    Frame::new(t, fit(c, t, y), out, l.among("模块管理", "模組管理", "Root modules"), top)
+}
+pub fn root_module_detail(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let Some(m) = s.root_modules.as_ref().ok().and_then(|rows| rows.get(s.selected_root_module)) else {
+        return Frame::new(t, fit(c, t, top), Vec::new(), l.among("模块详情", "模組詳情", "Module"), top);
+    };
+    let facts = vec![
+        (l.among("名称", "名稱", "Name"), m.name.clone()),
+        ("ID", m.id.clone()),
+        (l.among("版本", "版本", "Version"), m.version.clone()),
+        (l.among("作者", "作者", "Author"), m.author.clone()),
+        (l.among("状态", "狀態", "Status"), root_module_status(m, l)),
+        (l.among("目录", "目錄", "Directory"), format!("/data/adb/modules/{}", m.directory)),
+    ];
+    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+    let mut out = Vec::new();
+    if !m.pending_update && !m.pending_removal {
+        let remove = widgets::list(&mut c, t, f, y, &[Row::new(l.among("卸载模块", "移除模組", "Uninstall module"))]);
+        out.extend(hits(&remove.rows, &[Action::AskRemoveRootModule]));
+        y = remove.bottom;
+    }
+    if s.remove_root_module.as_ref().is_some_and(|expected| expected == m) {
+        y = widgets::footnote(&mut c, t, f, y, l.among("仅安排卸载，重启后由 Root 管理器处理。不会在 Recovery 执行模块脚本或直接删除目录。", "安排於重啟後移除。", "Schedules removal by the root manager on reboot; no scripts run or directories deleted in recovery."));
+        let (label, danger) = confirm_label(Confirm::RemoveRootModule, s);
+        let track = widgets::confirm(&mut c, t, f, y + t.m.dp(12.0), label, danger, s.confirm);
+        out.push(Hit { rect: track, action: Action::Confirm(Confirm::RemoveRootModule) });
+        y = track.y + track.h;
+    }
+    if m.problem.is_none() && !m.pending_update && !m.pending_removal {
+        let toggle = widgets::list(&mut c, t, f, y, &[Row::new(l.among("启用模块", "啟用模組", "Enable module")).trail(Trail::Switch(!m.disabled))]);
+        out.extend(hits(&toggle.rows, &[Action::ToggleRootModule]));
+        y = toggle.bottom;
+    }
+    y = widgets::footnote(&mut c, t, f, y, l.among("更改在重启系统后生效。", "變更於重啟系統後生效。", "Changes take effect after reboot."));
+    if !m.description.is_empty() { y = widgets::paragraph(&mut c, t, f, y, &m.description); }
+    if let Some(why) = &m.problem { y = widgets::paragraph(&mut c, t, f, y, why); }
+    Frame::new(t, fit(c, t, y), out, l.among("模块详情", "模組詳情", "Module"), top)
 }
 
 #[cfg(test)]

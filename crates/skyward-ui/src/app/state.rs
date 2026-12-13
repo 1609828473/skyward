@@ -20,6 +20,9 @@ pub enum Missing {
 /// stands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
+    pub root_modules: Result<Vec<skyward_modules::root_manager::Entry>, String>,
+    pub selected_root_module: usize,
+    pub remove_root_module: Option<skyward_modules::root_manager::Entry>,
     /// The language the pages speak.
     pub lang: Lang,
     /// The language was chosen on the language page, now or at an earlier
@@ -309,6 +312,9 @@ impl Default for State {
             recovery_partitions: false,
             keep_recovery: true,
             reflash: None,
+            root_modules: Ok(Vec::new()),
+            selected_root_module: 0,
+            remove_root_module: None,
             mounts: Ok(Vec::new()),
             mount_failure: None,
             backup: [true, true, false, false, true],

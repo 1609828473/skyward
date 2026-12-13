@@ -92,6 +92,8 @@ pub use wlan::*;
 /// The pages of the recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    RootModules,
+    RootModuleDetail,
     Decrypt,
     Home,
     Settings,
@@ -222,6 +224,7 @@ pub enum Screen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
+    RemoveRootModule,
     Reboot,
     /// Restart to emergency download, which the reboot page asks for apart
     /// from every other place it restarts to.
@@ -265,6 +268,10 @@ pub enum Confirm {
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    RefreshRootModules,
+    ToggleRootModule,
+    AskRemoveRootModule,
+    RootModuleDetail(usize),
     Open(Screen),
     /// Leave the decrypt page for the page it was opened from; the page
     /// the recovery started on, for the home page without keeping it
@@ -509,6 +516,9 @@ pub enum Shot {
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    ReadRootModules,
+    RemoveRootModule { expected: skyward_modules::root_manager::Entry },
+    SetRootModule { expected: skyward_modules::root_manager::Entry, enabled: bool },
     Reboot(Target),
     /// A short tap of the vibration motor.
     Haptic,
