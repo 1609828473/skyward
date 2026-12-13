@@ -11,6 +11,7 @@ use crate::readings::{Reading, Readings};
 use crate::secure;
 use crate::services;
 use crate::settings;
+use crate::remembered;
 use crate::systems;
 use crate::updates;
 use crate::wipe::{self, Eraser, Measurer, Step};
