@@ -1827,14 +1827,13 @@ impl<'a> Pages<'a> {
             && self.gesture_attempts < 5
             && self.gesture_retry_at.elapsed() >= Duration::from_secs(1)
             && self.inputs.has_panel()
+            && let Some(config) = self.cfg.touch.xiaomi_double_tap.as_ref()
         {
-            if let Some(config) = self.cfg.touch.xiaomi_double_tap.as_ref() {
-                self.gesture_attempts += 1;
-                self.gesture_retry_at = Instant::now();
-                match crate::touch::Gesture::open(config) {
-                    Ok(gesture) => self.native_gesture = Some(gesture),
-                    Err(error) => eprintln!("native double tap retry {} failed: {error:#}", self.gesture_attempts),
-                }
+            self.gesture_attempts += 1;
+            self.gesture_retry_at = Instant::now();
+            match crate::touch::Gesture::open(config) {
+                Ok(gesture) => self.native_gesture = Some(gesture),
+                Err(error) => eprintln!("native double tap retry {} failed: {error:#}", self.gesture_attempts),
             }
         }
         let gesture_failed = self.native_gesture.as_mut()
@@ -2702,13 +2701,13 @@ impl Pages<'_> {
                 self.closed = opening.closed;
                 show_closed(&mut self.app, &self.closed, now)?;
                 follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
-                if self.app.state.remember_password && self.decryptor.is_none() {
-                    if let (Some(credential), Some(user)) = (remembered::load(), self.closed.iter().find(|closed|closed.user==0&&!closed.made_up).map(|closed|closed.user)) {
-                        let decryptor=Decryptor::start(decrypt::Job::Unlock {closed:self.closed.clone(),user,credential:credential.clone().into_bytes()})?;
-                        self.pending_credential=Some((user,credential));
-                        self.decryptor=Some(decryptor);
-                        self.app.asked_opening();
-                    }
+                if self.app.state.remember_password && self.decryptor.is_none()
+                    && let (Some(credential), Some(user)) = (remembered::load(), self.closed.iter().find(|closed|closed.user==0&&!closed.made_up).map(|closed|closed.user))
+                {
+                    let decryptor=Decryptor::start(decrypt::Job::Unlock {closed:self.closed.clone(),user,credential:credential.clone().into_bytes()})?;
+                    self.pending_credential=Some((user,credential));
+                    self.decryptor=Some(decryptor);
+                    self.app.asked_opening();
                 }
             }
             decrypt::Ended::Opened(Err(why)) => {
@@ -2724,10 +2723,11 @@ impl Pages<'_> {
             }
             decrypt::Ended::Unlocked { user, still: Ok(still) } => {
                 if self.app.state.remember_password && user == 0 {
-                    if let Some((saved_user, credential)) = self.pending_credential.take() {
-                        if saved_user == user {
-                            if let Err(error) = remembered::save(&credential) { skyward_sys::kmsg(&format!("verified credential save failed: {error:#}"))?; }
-                        }
+                    if let Some((saved_user, credential)) = self.pending_credential.take()
+                        && saved_user == user
+                        && let Err(error) = remembered::save(&credential)
+                    {
+                        skyward_sys::kmsg(&format!("verified credential save failed: {error:#}"))?;
                     }
                 } else { self.pending_credential = None; }
                 self.closed = still;

@@ -41,7 +41,7 @@ mod services;
 mod settings;
 #[cfg(any(target_os = "android", test))]
 mod remembered;
-#[cfg(any(target_os = "android", test))]
+#[cfg(test)]
 mod remembered_flow;
 #[cfg(target_os = "android")]
 mod systems;
