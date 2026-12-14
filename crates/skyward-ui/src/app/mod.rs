@@ -532,6 +532,7 @@ pub enum Shot {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     ReadWallpaperGallery(String),
+    ReadWallpaperThumbnails,
     DecodeWallpaperPreview(String),
     StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
     ReadRootModules,

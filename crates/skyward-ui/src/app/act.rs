@@ -54,6 +54,7 @@ impl App {
             Action::BrowseWallpaperImages => {
                 let directory = self.state.appearance_edit.as_ref()
                     .map_or(&self.state.appearance, |e| &e.draft).directory.clone();
+                self.state.wallpaper_thumbnails.clear();
                 self.state.wallpaper_page = 0;
                 self.open(Screen::WallpaperGallery);
                 return vec![Effect::ReadWallpaperGallery(directory)];
@@ -63,7 +64,9 @@ impl App {
                 let last = count.saturating_sub(1) / 24;
                 self.state.wallpaper_page = if next { self.state.wallpaper_page.saturating_add(1).min(last) }
                     else { self.state.wallpaper_page.saturating_sub(1) };
+                self.state.wallpaper_thumbnails.clear();
                 self.refresh();
+                return vec![Effect::ReadWallpaperThumbnails];
             }
             Action::BeginWallpaperAppearance => {
                 self.state.appearance_edit = Some(crate::appearance::Editing::begin(&self.state.appearance));

@@ -519,6 +519,12 @@ impl App {
             // The page rows on screen above a long list's rows, those rows,
             // and the page colour past the ends; every pixel is written
             // once.
+            let wallpaper_on = self.state.wallpaper.is_some();
+            if let Some(original) = &self.state.wallpaper {
+                let prefs = self.state.appearance_edit.as_ref().map_or(&self.state.appearance, |e| &e.draft);
+                let image = self.state.wallpaper_blurred.as_ref().filter(|(radius,_)| *radius == prefs.blur).map_or(original, |(_,image)| image);
+                image.paint_page(out, frame.bg, prefs.overlay, out.h);
+            }
             let h = out.h as f32;
             let span = frame.rows.as_ref().map(|r| ((r.edges[0] - offset).clamp(0.0, h), (r.bottom() - offset).clamp(0.0, h)));
             let (list_top, list_end) = span.unwrap_or((h, h));
@@ -526,12 +532,15 @@ impl App {
             let last = (frame.canvas.h as f32 - offset).clamp(first as f32, list_top) as usize;
             if first < last {
                 let from = offset as i32 + first as i32;
-                out.put_rows(&frame.canvas, from, from + (last - first) as i32, first as i32);
+                if wallpaper_on { out.overlay_rows(&frame.canvas, from, from + (last - first) as i32, first as i32); }
+                else { out.put_rows(&frame.canvas, from, from + (last - first) as i32, first as i32); }
             }
-            out.fill_rect(0.0, 0.0, out.w as f32, first as f32, frame.bg);
-            out.fill_rect(0.0, last as f32, out.w as f32, list_top - last as f32, frame.bg);
-            let below = list_end.max(last as f32);
-            out.fill_rect(0.0, below, out.w as f32, h - below, frame.bg);
+            if !wallpaper_on {
+                out.fill_rect(0.0, 0.0, out.w as f32, first as f32, frame.bg);
+                out.fill_rect(0.0, last as f32, out.w as f32, list_top - last as f32, frame.bg);
+                let below = list_end.max(last as f32);
+                out.fill_rect(0.0, below, out.w as f32, h - below, frame.bg);
+            }
             if let Some(rows) = &frame.rows {
                 // A long list's rows on screen, each drawn when it first
                 // shows. Those more than half a screen away are let go, and
@@ -552,7 +561,8 @@ impl App {
                             self.drawn.len() - 1
                         }
                     };
-                    out.put(&self.drawn[k].1, (rows.edges[i] - offset) as i32);
+                    if wallpaper_on { out.overlay_rows(&self.drawn[k].1, 0, self.drawn[k].1.h as i32, (rows.edges[i] - offset) as i32); }
+                    else { out.put(&self.drawn[k].1, (rows.edges[i] - offset) as i32); }
                 }
             } else {
                 // Off a long list, its rows' canvases are not kept.
@@ -584,7 +594,7 @@ impl App {
         let bar = view.bar;
         let strip = frame.pinned.as_ref().map(|p| (p, pinned_top(t, p, offset)));
         shine(out, Group::Page);
-        if bar > 0.0 {
+        if bar > 0.0 && self.state.wallpaper.is_none() {
             match strip {
                 // The strip under the bar is veiled with it, and the list
                 // thins out below the strip.
@@ -690,6 +700,11 @@ impl App {
         }
         let frame = self.frame.as_ref().expect("rendered above");
         out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, frame.bg);
+        if let Some(original) = &self.state.wallpaper {
+            let prefs = self.state.appearance_edit.as_ref().map_or(&self.state.appearance, |e| &e.draft);
+            let image = self.state.wallpaper_blurred.as_ref().filter(|(radius,_)| *radius == prefs.blur).map_or(original, |(_, image)| image);
+            image.paint_page(out, frame.bg, prefs.overlay, out.h);
+        }
         if morph.into {
             // The search page's keyboard and what it shows under its
             // field, from its frame; that comes in once the bar is nearly
@@ -706,7 +721,11 @@ impl App {
         } else {
             // The home page under its bar comes down with it.
             let below = m.content_top + m.search_h;
-            out.put_rows(&frame.canvas, below.floor() as i32, frame.canvas.h as i32, (below - morph.scroll + rise).floor() as i32);
+            if self.state.wallpaper.is_some() {
+                out.overlay_rows(&frame.canvas, below.floor() as i32, frame.canvas.h as i32, (below - morph.scroll + rise).floor() as i32);
+            } else {
+                out.put_rows(&frame.canvas, below.floor() as i32, frame.canvas.h as i32, (below - morph.scroll + rise).floor() as i32);
+            }
         }
         let title = morph.title.get_or_insert_with(|| Blurs::new(widgets::big_title(&t, f, pages::HOME_TITLE)));
         let level = (1.0 - q / MORPH_TITLE_GONE).clamp(0.0, 1.0);

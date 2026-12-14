@@ -242,10 +242,10 @@ pub fn rows(t: &Theme, f: &Fonts, entries: &[FileRow], action: fn(usize) -> Acti
 /// list has its entries ticked, the row ends in the entry's tick, on or
 /// off as `ticked` says, in place of the chevron.
 #[allow(clippy::too_many_arguments)]
-pub fn row(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, e: &FileRow, now: i64, zone: &TimeZone, ticked: Option<bool>) {
+pub fn row(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, e: &FileRow, now: i64, zone: &TimeZone, ticked: Option<bool>, transparent: bool) {
     let m = &t.m;
     let p = palette(t);
-    c.clear(p.page);
+    c.clear(if transparent { p.page.with_alpha(0) } else { p.page });
     let cy = c.h as f32 / 2.0;
     let size = m.dp(ICON_DP);
     let folder = matches!(e.kind, FileKind::Folder { .. } | FileKind::Link { folder: true, .. });

@@ -41,6 +41,37 @@ fn check_size(width: u32, height: u32) -> Result<()> {
 }
 
 impl Wallpaper {
+    /// Small bounded image for a gallery cache, preserving the original aspect.
+    pub fn thumbnail(&self, edge: u32) -> Self {
+        let edge = edge.clamp(1, 192);
+        let scale = (edge as f64 / self.width as f64).min(edge as f64 / self.height as f64).min(1.0);
+        let width = (self.width as f64 * scale).round().max(1.0) as u32;
+        let height = (self.height as f64 * scale).round().max(1.0) as u32;
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            let sy = (u64::from(y) * u64::from(self.height) / u64::from(height)) as usize;
+            for x in 0..width {
+                let sx = (u64::from(x) * u64::from(self.width) / u64::from(width)) as usize;
+                let at = (sy * self.width as usize + sx) * 4;
+                pixels.extend_from_slice(&self.pixels[at..at+4]);
+            }
+        }
+        Self { width, height, pixels: pixels.into() }
+    }
+    /// Draw within a row's square, respecting both held rows and columns.
+    pub fn paint_thumbnail(&self, canvas: &mut Canvas, left: u32, top: u32, edge: u32) {
+        if edge == 0 { return; }
+        let (xs, ys) = cover(self.width, self.height, edge, edge);
+        let held = canvas.held();
+        let cols = canvas.cols();
+        for y in top.max(held.start)..top.saturating_add(edge).min(held.end) {
+            for x in left.max(cols.start)..left.saturating_add(edge).min(cols.end) {
+                let at = (ys[(y-top) as usize] * self.width as usize + xs[(x-left) as usize]) * 4;
+                canvas.blend(x as i32, y as i32, Rgba { r:self.pixels[at], g:self.pixels[at+1], b:self.pixels[at+2], a:self.pixels[at+3] }, 1.0);
+            }
+        }
+    }
+
     /// Two separable box passes, bounded by the saved wallpaper resolution.
     pub fn blurred(&self, radius: u8) -> Self {
         let radius = usize::from(radius.min(24));
@@ -105,6 +136,22 @@ impl Wallpaper {
             });
         }
     }
+    /// Paint only exposed screen rows, leaving composed content untouched.
+    pub fn paint_exposed(&self, canvas: &mut Canvas, background: Rgba, overlay: u8, screen_height: u32, start: u32, end: u32) {
+        if canvas.w == 0 || screen_height == 0 { return; }
+        let (xs, ys) = cover(self.width, self.height, canvas.w, screen_height);
+        let held = canvas.held();
+        let mask = u32::from(overlay.min(100)) * 255 / 100;
+        for y in start.max(held.start)..end.min(held.end) {
+            let sy = ys[y.min(screen_height - 1) as usize];
+            canvas.paint_row(y, |x| {
+                let at = (sy * self.width as usize + xs[x]) * 4;
+                let visible = u32::from(self.pixels[at+3]) * (255-mask) / 255;
+                let mix = |v: u8, b: u8| ((u32::from(v)*visible + u32::from(b)*(255-visible)+127)/255) as u8;
+                Rgba::rgb(mix(self.pixels[at],background.r), mix(self.pixels[at+1],background.g), mix(self.pixels[at+2],background.b))
+            });
+        }
+    }
     /// Paint wallpaper before cards and foreground; scrolling repeats screen coordinates.
     pub fn paint_page(&self, canvas: &mut Canvas, background: Rgba, overlay: u8, screen_height: u32) {
         let width = canvas.w;
@@ -113,7 +160,7 @@ impl Wallpaper {
         let held = canvas.held();
         let alpha = u32::from(overlay.min(100)) * 255 / 100;
         for y in held {
-            let sy = ys[(y % screen_height) as usize];
+            let sy = ys[y.min(screen_height - 1) as usize];
             canvas.paint_row(y, |x| {
                 let at = (sy * self.width as usize + xs[x]) * 4;
                 let visible = u32::from(self.pixels[at + 3]) * (255 - alpha) / 255;
@@ -160,7 +207,9 @@ impl Wallpaper {
             check_size(info.width.into(), info.height.into())?;
             let (width, height) = decoder.scale(screen.0.min(MAX_SAVED_WIDTH) as u16, screen.1.min(MAX_SAVED_HEIGHT) as u16)?;
             let pixels = decoder.decode().context("decode JPEG")?;
-            match info.pixel_format {
+            let decoded = decoder.info().context("missing decoded JPEG information")?;
+            ensure!(decoded.width == width && decoded.height == height, "JPEG dimensions changed during decoding");
+            match decoded.pixel_format {
                 PixelFormat::L8 => (width.into(), height.into(), pixels, 1, false),
                 PixelFormat::RGB24 => (width.into(), height.into(), pixels, 3, false),
                 PixelFormat::CMYK32 => (width.into(), height.into(), pixels, 4, true),

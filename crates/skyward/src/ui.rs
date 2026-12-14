@@ -3046,11 +3046,35 @@ impl Pages<'_> {
                 }
                 self.app.refresh();
             }
+            Effect::ReadWallpaperThumbnails => {
+                use std::io::Read;
+                use std::os::unix::fs::OpenOptionsExt;
+                self.app.state.wallpaper_thumbnails.clear();
+                if self.app.state.data.storage_open() {
+                    let page = self.app.state.wallpaper_page;
+                    let paths = self.app.state.wallpaper_gallery.as_ref().ok()
+                        .map(|g| g.page(page, 24).to_vec()).unwrap_or_default();
+                    for (offset, path) in paths.iter().enumerate() {
+                        let decoded = (|| -> Result<skyward_ui::wallpaper::Wallpaper> {
+                            let file = fs::OpenOptions::new().read(true)
+                                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+                            let meta = file.metadata()?;
+                            ensure!(meta.is_file() && meta.len() <= skyward_ui::wallpaper::MAX_FILE as u64, "Invalid thumbnail source");
+                            let mut bytes = Vec::new();
+                            file.take(skyward_ui::wallpaper::MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
+                            Ok(skyward_ui::wallpaper::Wallpaper::decode(&bytes, (128,128))?.thumbnail(128))
+                        })();
+                        self.app.state.wallpaper_thumbnails.push((page*24+offset, decoded.ok()));
+                    }
+                }
+                self.app.refresh();
+            }
             Effect::ReadWallpaperGallery(directory) => {
                 self.app.state.wallpaper_gallery = if self.app.state.data.storage_open() {
                     skyward_ui::gallery::read(Path::new(&directory)).map_err(|e| format!("{}: {e}", directory))
                 } else { Err("请先解密 data / Decrypt data first".into()) };
                 self.app.refresh();
+                return Ok(vec![Effect::ReadWallpaperThumbnails]);
             }
             Effect::ReadRootModules => {
                 self.app.state.root_modules = if self.app.state.data.storage_open() {

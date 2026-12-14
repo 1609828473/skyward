@@ -184,14 +184,8 @@ const REBOOT_TARGETS: [(Text, Option<Text>); 6] = [
 fn sheet(cx: &Ctx, h: u32, bg: Rgba) -> Canvas {
     let w = cx.t.m.w;
     let Band { rows, cols } = cx.band.unwrap_or(Band { rows: (0, h), cols: (0, w) });
-    let mut canvas = Canvas::band(w, h, rows.0..rows.1, cols.0..cols.1, bg);
-    if bg == cx.t.pal.bg && let Some(image) = &cx.state.wallpaper {
-        let prefs = cx.state.appearance_edit.as_ref().map_or(&cx.state.appearance, |e| &e.draft);
-        let image = cx.state.wallpaper_blurred.as_ref().filter(|(radius, _)| *radius == prefs.blur)
-            .map_or(image, |(_, image)| image);
-        image.paint_page(&mut canvas, bg, prefs.overlay, cx.t.m.h);
-    }
-    canvas
+    let bg = if bg == cx.t.pal.bg && cx.state.wallpaper.is_some() { bg.with_alpha(0) } else { bg };
+    Canvas::band(w, h, rows.0..rows.1, cols.0..cols.1, bg)
 }
 
 fn page(cx: &Ctx) -> Canvas {
@@ -3240,6 +3234,7 @@ fn listing(
     let (t, f) = (cx.t, cx.f);
     let bg = files::page(t);
     let mut c = sheet(cx, t.m.h, bg);
+    if cx.state.wallpaper.is_some() { c.clear(bg.with_alpha(0)); }
     let rows = match (absent, &folder.entries) {
         (Some((note, why)), _) => {
             files::note(&mut c, t, f, note, Some(why));
@@ -3267,7 +3262,7 @@ pub fn row(screen: Screen, cx: &Ctx, i: usize, c: &mut Canvas) {
             let folder = cx.state.folder(screen);
             let entries = folder.entries.as_ref().expect("a folder listed draws its rows");
             let ticked = cx.state.ticked.as_ref().filter(|_| screen == Screen::Files).map(|ticked| ticked.contains(&entries[i].name));
-            files::row(c, cx.t, cx.f, cx.state.lang, &entries[i], folder.listed, cx.state.zone(), ticked);
+            files::row(c, cx.t, cx.f, cx.state.lang, &entries[i], folder.listed, cx.state.zone(), ticked, cx.state.wallpaper.is_some());
         }
         Screen::Installing => widgets::output_row(c, cx.t, cx.f, &cx.state.script_output, i),
         Screen::PartWork => {
@@ -4297,7 +4292,14 @@ pub fn wallpaper_gallery(cx: &Ctx) -> Frame {
             }
             for (offset, path) in g.page(s.wallpaper_page, 24).iter().enumerate() {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                let rows = widgets::list(&mut c, t, f, y, &[Row::new(&name)]);
+                let index = s.wallpaper_page * 24 + offset;
+                let rows = widgets::list(&mut c, t, f, y, &[Row::new(&name).icon(BLUE, Icon::Folder)]);
+                if let Some((_, Some(image))) = s.wallpaper_thumbnails.iter().find(|(held,_)| *held == index) {
+                    let rect = rows.rows[0];
+                    let edge = t.m.dp(28.0).min(rect.h).max(1.0) as u32;
+                    image.paint_thumbnail(&mut c, (rect.x + t.m.dp(16.0)) as u32,
+                        (rect.y + (rect.h-edge as f32)/2.0) as u32, edge);
+                }
                 out.extend(hits(&rows.rows, &[Action::PreviewWallpaperImage(s.wallpaper_page * 24 + offset)]));
                 y = rows.bottom;
             }

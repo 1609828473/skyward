@@ -557,6 +557,31 @@ impl Canvas {
     /// over it with the first of them at `y`; rows past either edge, of
     /// either canvas, are left out. Those that land on this canvas are rows
     /// `src` holds.
+    /// Composite held source rows over a whole destination without copying
+    /// transparent pixels. Used by fixed wallpaper layers.
+    pub fn overlay_rows(&mut self, src: &Canvas, from: i32, to: i32, y: i32) {
+        assert_eq!(src.w, self.w);
+        assert!(self.whole());
+        let skip = (-from).max(0);
+        let (from, to, y) = (from + skip, to.min(src.h as i32), y + skip);
+        let n = (to - from).max(0);
+        let first = (-y).clamp(0, n);
+        let last = (self.h as i32 - y).clamp(first, n);
+        if first == last { return; }
+        let held = src.held();
+        assert!(held.start as i32 <= from + first && from + last <= held.end as i32);
+        assert_eq!(src.cols(), 0..src.w);
+        for row in first..last {
+            let at = src.at(0, from + row);
+            for x in 0..self.w as usize {
+                let p = &src.data[at + x * 4..at + x * 4 + 4];
+                if p[3] != 0 {
+                    self.blend(x as i32, y + row, Rgba { r:p[0], g:p[1], b:p[2], a:p[3] }, 1.0);
+                }
+            }
+        }
+    }
+
     pub fn put_rows(&mut self, src: &Canvas, from: i32, to: i32, y: i32) {
         assert_eq!(src.w, self.w, "the rows span the canvas");
         assert!(self.whole(), "rows are put on a whole canvas");
@@ -1320,6 +1345,20 @@ fn rr_sdf(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transparent_scroll_layer_preserves_fixed_background_and_bounce_gaps() {
+        let background = Rgba::rgb(20, 80, 140);
+        let mut layer = Canvas::filled(2, 6, Rgba::rgb(255,255,255).with_alpha(0));
+        layer.fill_rect(0.0, 2.0, 1.0, 1.0, Rgba::rgb(200, 0, 0));
+        for offset in [-3, 0, 2, 5] {
+            let mut screen = Canvas::filled(2, 4, background);
+            screen.overlay_rows(&layer, 0, 6, offset);
+            for row in 0..4usize {
+                assert_eq!(&screen.data[(row*2+1)*4..(row*2+2)*4], &[20,80,140,255]);
+            }
+        }
+    }
+
 
     #[test]
     fn a_picture_holds_the_colors_the_panel_shows() {
