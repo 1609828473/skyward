@@ -92,6 +92,9 @@ pub use wlan::*;
 /// The pages of the recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    WallpaperAppearance,
+    WallpaperGallery,
+    WallpaperImagePreview,
     RootModules,
     RootModuleDetail,
     Decrypt,
@@ -268,6 +271,18 @@ pub enum Confirm {
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    BeginWallpaperAppearance,
+    BrowseWallpaperImages,
+    PreviewWallpaperImage(usize),
+    ApplyWallpaperPreview,
+    ClearImageWallpaper,
+    ChooseWallpaperDirectory,
+    UseWallpaperDirectory,
+    CancelWallpaperDirectory,
+    WallpaperPage(bool),
+    SaveWallpaperAppearance,
+    CancelWallpaperAppearance,
+    ResetWallpaperAppearance,
     RefreshRootModules,
     ToggleRootModule,
     AskRemoveRootModule,
@@ -516,6 +531,9 @@ pub enum Shot {
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    ReadWallpaperGallery(String),
+    DecodeWallpaperPreview(String),
+    StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
     ReadRootModules,
     RemoveRootModule { expected: skyward_modules::root_manager::Entry },
     SetRootModule { expected: skyward_modules::root_manager::Entry, enabled: bool },
@@ -1595,13 +1613,14 @@ impl App {
 
     pub fn theme(&self) -> Theme {
         let w = self.pane_w();
-        if self.state.dark {
-            Theme::dark(w, self.h, self.px_per_dp)
-        } else {
-            Theme::light(w, self.h, self.px_per_dp)
+        let mut theme = if self.state.dark { Theme::dark(w, self.h, self.px_per_dp) }
+            else { Theme::light(w, self.h, self.px_per_dp) };
+        if self.state.wallpaper.is_some() {
+            let prefs = self.state.appearance_edit.as_ref().map_or(&self.state.appearance, |e| &e.draft);
+            theme.pal.card.a = (u16::from(prefs.card_opacity.min(100)) * 255 / 100) as u8;
         }
+        theme
     }
-
     pub fn screen(&self) -> Screen {
         self.top().0
     }

@@ -39,6 +39,8 @@ mod secure;
 mod services;
 #[cfg(target_os = "android")]
 mod settings;
+#[cfg(target_os = "android")]
+mod wallpaper_store;
 #[cfg(any(target_os = "android", test))]
 mod remembered;
 #[cfg(test)]

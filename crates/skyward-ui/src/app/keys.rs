@@ -124,7 +124,7 @@ impl App {
                 self.adjusting.toggle();
                 if self.adjusting {
                     let said = match which {
-                        Slider::Brightness => texts::toast::BRIGHTNESS_KEYS,
+                        Slider::WallpaperOverlay | Slider::WallpaperCard | Slider::WallpaperBlur | Slider::Brightness => texts::toast::BRIGHTNESS_KEYS,
                         Slider::Vibration => texts::toast::VIBRATION_KEYS,
                     };
                     self.say(l.pick(said), now);

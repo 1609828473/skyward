@@ -38,7 +38,7 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         | Screen::Filesystem
         | Screen::PartWork
         | Screen::Logs => Some(Screen::Advanced),
-        Screen::Settings
+        Screen::WallpaperImagePreview | Screen::WallpaperGallery | Screen::WallpaperAppearance | Screen::Settings
         | Screen::ScreenOff
         | Screen::Language
         | Screen::TimeZone

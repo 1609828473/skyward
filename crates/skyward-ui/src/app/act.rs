@@ -7,6 +7,84 @@ impl App {
     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
+            Action::ChooseWallpaperDirectory => {
+                self.state.choosing_wallpaper_directory = true;
+                self.state.ticked = None;
+                self.state.clip = None;
+                let directory = self.state.appearance_edit.as_ref()
+                    .map_or(&self.state.appearance, |e| &e.draft).directory.clone();
+                self.state.files = Folder::new(&directory);
+                self.open(Screen::Files);
+                return vec![Effect::ReadDir(directory)];
+            }
+            Action::UseWallpaperDirectory => {
+                if self.state.choosing_wallpaper_directory && self.state.files.entries.is_ok()
+                    && crate::appearance::Appearance::valid_directory(&self.state.files.path)
+                    && let Some(edit) = &mut self.state.appearance_edit
+                {
+                    edit.draft.directory = self.state.files.path.clone();
+                    self.state.choosing_wallpaper_directory = false;
+                    self.leave(true);
+                    self.stack.pop();
+                    self.settle_page();
+                    self.refresh();
+                }
+            }
+            Action::CancelWallpaperDirectory => {
+                self.state.choosing_wallpaper_directory = false;
+                self.leave(true);
+                self.stack.pop();
+                self.settle_page();
+                self.refresh();
+            }
+            Action::ApplyWallpaperPreview => {
+                if let Some(image) = &self.state.wallpaper_preview {
+                    return vec![Effect::StoreImageWallpaper(Some(image.clone()))];
+                }
+            }
+            Action::ClearImageWallpaper => return vec![Effect::StoreImageWallpaper(None)],
+            Action::PreviewWallpaperImage(index) => {
+                if let Some(path) = self.state.wallpaper_gallery.as_ref().ok().and_then(|g| g.images.get(index)).cloned() {
+                    self.state.wallpaper_preview = None;
+                    self.state.wallpaper_preview_error = None;
+                    self.open(Screen::WallpaperImagePreview);
+                    return vec![Effect::DecodeWallpaperPreview(path.to_string_lossy().into_owned())];
+                }
+            }
+            Action::BrowseWallpaperImages => {
+                let directory = self.state.appearance_edit.as_ref()
+                    .map_or(&self.state.appearance, |e| &e.draft).directory.clone();
+                self.state.wallpaper_page = 0;
+                self.open(Screen::WallpaperGallery);
+                return vec![Effect::ReadWallpaperGallery(directory)];
+            }
+            Action::WallpaperPage(next) => {
+                let count = self.state.wallpaper_gallery.as_ref().map_or(0, |g| g.images.len());
+                let last = count.saturating_sub(1) / 24;
+                self.state.wallpaper_page = if next { self.state.wallpaper_page.saturating_add(1).min(last) }
+                    else { self.state.wallpaper_page.saturating_sub(1) };
+                self.refresh();
+            }
+            Action::BeginWallpaperAppearance => {
+                self.state.appearance_edit = Some(crate::appearance::Editing::begin(&self.state.appearance));
+                self.open(Screen::WallpaperAppearance);
+            }
+            Action::SaveWallpaperAppearance => {
+                if let Some(edit) = self.state.appearance_edit.take() {
+                    self.state.appearance = edit.save();
+                }
+                return self.back(now);
+            }
+            Action::CancelWallpaperAppearance => {
+                self.state.appearance_edit = None;
+                return self.back(now);
+            }
+            Action::ResetWallpaperAppearance => {
+                if let Some(edit) = &mut self.state.appearance_edit {
+                    edit.draft.reset_parameters();
+                }
+                self.refresh();
+            }
             Action::AskRemoveRootModule => {
                 if let Some(m) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module))
                     && !m.pending_update && !m.pending_removal
@@ -437,6 +515,9 @@ impl App {
             }
             Action::OpenEntry(i) => {
                 let entry = self.state.files.entry(i).clone();
+                if self.state.choosing_wallpaper_directory && !matches!(entry.kind, FileKind::Folder { .. }) {
+                    return Vec::new();
+                }
                 match entry.kind {
                     FileKind::Folder { .. } | FileKind::Link { folder: true, .. } => {
                         let scroll = self.top().1;

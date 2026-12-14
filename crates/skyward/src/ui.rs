@@ -1491,6 +1491,10 @@ impl<'a> Pages<'a> {
         };
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
         app.set_screen_corners(cfg.display.corner_radius as f32);
+        match crate::wallpaper_store::load((w, h)) {
+            Ok(image) => app.state.wallpaper = image,
+            Err(error) => eprintln!("saved wallpaper unavailable: {error:#}"),
+        }
         // The settings kept from the starts before, read before the port came
         // up, are back before the first frame, and before file transfer
         // starts with its switch and the time zone. The pages speak the
@@ -3003,6 +3007,49 @@ impl Pages<'_> {
                 };
                 self.app.state.root_modules = skyward_modules::root_manager::scan(root, updates).map_err(|e| format!("{e:#}"));
                 self.app.report(&message, now);
+                self.app.refresh();
+            }
+            Effect::StoreImageWallpaper(image) => {
+                if self.fastboot || self.installer.is_some() || self.merger.is_some()
+                    || self.eraser.is_some() || self.backuper.is_some() || self.part_worker.is_some()
+                    || self.systems_worker.as_ref().is_some_and(systems::Worker::busy)
+                {
+                    self.app.report("Storage is busy; save wallpaper after the current task finishes", now);
+                    return Ok(());
+                }
+                match crate::wallpaper_store::save(image.as_ref()) {
+                    Ok(()) => {
+                        self.app.state.wallpaper_blurred = None;
+                        self.app.state.wallpaper = image;
+                        self.app.refresh();
+                        self.app.report("壁纸已保存 / Wallpaper saved", now);
+                    }
+                    Err(error) => self.app.report(&format!("{error:#}"), now),
+                }
+            }
+            Effect::DecodeWallpaperPreview(path) => {
+                use std::io::Read;
+                use std::os::unix::fs::OpenOptionsExt;
+                let decoded = (|| -> Result<skyward_ui::wallpaper::Wallpaper> {
+                    ensure!(self.app.state.data.storage_open(), "Decrypt data first");
+                    let file = fs::OpenOptions::new().read(true)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+                    let meta = file.metadata()?;
+                    ensure!(meta.is_file() && meta.len() <= skyward_ui::wallpaper::MAX_FILE as u64, "Invalid image size/type");
+                    let mut bytes = Vec::new();
+                    file.take(skyward_ui::wallpaper::MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
+                    skyward_ui::wallpaper::Wallpaper::decode(&bytes, (self.cfg.display.width, self.cfg.display.height))
+                })();
+                match decoded {
+                    Ok(image) => self.app.state.wallpaper_preview = Some(image),
+                    Err(e) => self.app.state.wallpaper_preview_error = Some(format!("{e:#}")),
+                }
+                self.app.refresh();
+            }
+            Effect::ReadWallpaperGallery(directory) => {
+                self.app.state.wallpaper_gallery = if self.app.state.data.storage_open() {
+                    skyward_ui::gallery::read(Path::new(&directory)).map_err(|e| format!("{}: {e}", directory))
+                } else { Err("请先解密 data / Decrypt data first".into()) };
                 self.app.refresh();
             }
             Effect::ReadRootModules => {

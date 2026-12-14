@@ -146,6 +146,10 @@ impl App {
     pub(super) fn try_leave(&mut self, screen: Screen, climb: bool, now: u64, fx: &mut Vec<Effect>) -> bool {
         let l = self.state.lang;
         match screen {
+            Screen::WallpaperAppearance => {
+                self.state.appearance_edit = None;
+                self.state.wallpaper_blurred = None;
+            }
             Screen::Mount => self.state.mount_failure = None,
             // A slot picked and not switched to is put down.
             Screen::Slot => self.state.next_slot = None,
@@ -174,6 +178,7 @@ impl App {
                     fx.push(Effect::ReadDir(up));
                     return false;
                 }
+                self.state.choosing_wallpaper_directory = false;
                 // Leaving the file manager puts picked entries down.
                 self.state.clip = None;
                 self.state.ticked = None;

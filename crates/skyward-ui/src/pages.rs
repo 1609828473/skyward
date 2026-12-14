@@ -67,6 +67,9 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::Decrypt => decrypt(cx),
         Screen::Home => home(cx),
         Screen::Settings => settings(cx),
+        Screen::WallpaperAppearance => wallpaper_appearance(cx),
+        Screen::WallpaperGallery => wallpaper_gallery(cx),
+        Screen::WallpaperImagePreview => wallpaper_image_preview(cx),
         Screen::Reboot => reboot(cx),
         Screen::Wipe => wipe(cx),
         Screen::FactoryReset => reset(cx),
@@ -181,7 +184,14 @@ const REBOOT_TARGETS: [(Text, Option<Text>); 6] = [
 fn sheet(cx: &Ctx, h: u32, bg: Rgba) -> Canvas {
     let w = cx.t.m.w;
     let Band { rows, cols } = cx.band.unwrap_or(Band { rows: (0, h), cols: (0, w) });
-    Canvas::band(w, h, rows.0..rows.1, cols.0..cols.1, bg)
+    let mut canvas = Canvas::band(w, h, rows.0..rows.1, cols.0..cols.1, bg);
+    if bg == cx.t.pal.bg && let Some(image) = &cx.state.wallpaper {
+        let prefs = cx.state.appearance_edit.as_ref().map_or(&cx.state.appearance, |e| &e.draft);
+        let image = cx.state.wallpaper_blurred.as_ref().filter(|(radius, _)| *radius == prefs.blur)
+            .map_or(image, |(_, image)| image);
+        image.paint_page(&mut canvas, bg, prefs.overlay, cx.t.m.h);
+    }
+    canvas
 }
 
 fn page(cx: &Ctx) -> Canvas {
@@ -405,7 +415,10 @@ pub fn settings(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
     ]);
     out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
-    y = widgets::section(&mut c, t, f, general.bottom, "USB");
+    let appearance = widgets::list(&mut c, t, f, general.bottom + t.m.card_gap,
+        &[Row::new(l.among("图片壁纸与外观", "圖片桌布與外觀", "Wallpaper and appearance"))]);
+    out.extend(hits(&appearance.rows, &[Action::BeginWallpaperAppearance]));
+    y = widgets::section(&mut c, t, f, appearance.bottom, "USB");
     let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
     out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
@@ -3143,6 +3156,15 @@ pub fn wlan_network(cx: &Ctx) -> Frame {
 pub fn files(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let (root, none) = (l.pick(texts::files::ROOT), l.pick(texts::files::NONE));
+    if s.choosing_wallpaper_directory {
+        let buttons = [
+            (l.among("取消选择", "取消選擇", "Cancel"), DockButton::Plain),
+            (l.among("使用当前目录", "使用目前目錄", "Use this directory"), DockButton::Accent),
+        ];
+        let (canvas, rects) = widgets::dock_bar(t, f, files::page(t), None, &buttons);
+        let dock = Some(Dock { canvas, hits: hits(&rects, &[Action::CancelWallpaperDirectory, Action::UseWallpaperDirectory]) });
+        return Frame { dock, ..listing(cx, &s.files, root, None, none, Action::OpenEntry, l.among("选择壁纸目录", "選擇桌布目錄", "Choose wallpaper directory").into()) };
+    }
     // With its entries ticked, the folder counts them in its title, its
     // round button ticks them all, and the bar held at the bottom copies,
     // moves or deletes those ticked, faint while none is.
@@ -4224,6 +4246,96 @@ pub fn root_module_detail(cx: &Ctx) -> Frame {
     if !m.description.is_empty() { y = widgets::paragraph(&mut c, t, f, y, &m.description); }
     if let Some(why) = &m.problem { y = widgets::paragraph(&mut c, t, f, y, why); }
     Frame::new(t, fit(c, t, y), out, l.among("模块详情", "模組詳情", "Module"), top)
+}
+
+pub fn wallpaper_appearance(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let prefs = s.appearance_edit.as_ref().map_or(&s.appearance, |edit| &edit.draft);
+    let facts = vec![
+        (l.among("图片目录", "圖片目錄", "Image directory"), prefs.directory.clone()),
+        (l.among("背景遮罩", "背景遮罩", "Background overlay"), format!("{}%", prefs.overlay)),
+        (l.among("卡片不透明度", "卡片不透明度", "Card opacity"), format!("{}%", prefs.card_opacity)),
+        (l.among("模糊强度", "模糊強度", "Blur radius"), prefs.blur.to_string()),
+    ];
+    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+    let mut out = Vec::new();
+    for (title, which, level) in [
+        (l.among("背景遮罩", "背景遮罩", "Background overlay"), Slider::WallpaperOverlay, prefs.overlay as f32 / 100.0),
+        (l.among("卡片不透明度", "卡片不透明度", "Card opacity"), Slider::WallpaperCard, prefs.card_opacity as f32 / 100.0),
+        (l.among("模糊强度", "模糊強度", "Blur radius"), Slider::WallpaperBlur, prefs.blur as f32 / 24.0),
+    ] {
+        let slider = widgets::slider_card(&mut c, t, f, y + t.m.card_gap, Caption::Sun, title, level, None);
+        out.push(Hit { rect: slider.track, action: Action::Slider(which) });
+        y = slider.bottom;
+    }
+    let controls = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.among("恢复默认壁纸", "恢復預設桌布", "Restore default wallpaper")),
+        Row::new(l.among("自定义图片目录", "自訂圖片目錄", "Choose image directory")),
+        Row::new(l.among("浏览图片目录", "瀏覽圖片目錄", "Browse image directory")),
+        Row::new(l.among("恢复默认参数", "恢復預設參數", "Reset parameters")),
+        Row::new(l.among("保存", "儲存", "Save")),
+        Row::new(l.among("取消", "取消", "Cancel")),
+    ]);
+    out.extend(hits(&controls.rows, &[Action::ClearImageWallpaper, Action::ChooseWallpaperDirectory, Action::BrowseWallpaperImages, Action::ResetWallpaperAppearance, Action::SaveWallpaperAppearance, Action::CancelWallpaperAppearance]));
+    Frame::new(t, fit(c, t, controls.bottom), out, l.among("图片壁纸与外观", "圖片桌布與外觀", "Wallpaper and appearance"), top)
+}
+
+pub fn wallpaper_gallery(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut y = top;
+    let mut out = Vec::new();
+    match &s.wallpaper_gallery {
+        Err(why) => y = widgets::paragraph(&mut c, t, f, y, why),
+        Ok(g) => {
+            y = widgets::footnote(&mut c, t, f, y, &g.directory.to_string_lossy());
+            if g.images.is_empty() {
+                y = widgets::paragraph(&mut c, t, f, y, l.among("目录中没有 PNG/JPEG 图片", "沒有圖片", "No PNG/JPEG images in this directory"));
+            }
+            for (offset, path) in g.page(s.wallpaper_page, 24).iter().enumerate() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let rows = widgets::list(&mut c, t, f, y, &[Row::new(&name)]);
+                out.extend(hits(&rows.rows, &[Action::PreviewWallpaperImage(s.wallpaper_page * 24 + offset)]));
+                y = rows.bottom;
+            }
+            let controls = widgets::list(&mut c, t, f, y, &[
+                Row::new(l.among("上一页", "上一頁", "Previous page")),
+                Row::new(l.among("下一页", "下一頁", "Next page")),
+            ]);
+            out.extend(hits(&controls.rows, &[Action::WallpaperPage(false), Action::WallpaperPage(true)]));
+            y = controls.bottom;
+        }
+    }
+    Frame::new(t, fit(c, t, y), out, l.among("图片列表", "圖片列表", "Wallpaper images"), top)
+}
+
+pub fn wallpaper_image_preview(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let mut bottom = top;
+    if let Some(image) = &s.wallpaper_preview {
+        let height = t.m.h / 2;
+        image.paint_preview(&mut c, top as u32, height);
+        bottom += height as f32;
+    } else {
+        let message = s.wallpaper_preview_error.as_deref().unwrap_or("正在读取图片 / Reading image");
+        bottom = widgets::paragraph(&mut c, t, f, bottom, message);
+    }
+    let mut actions = Vec::new();
+    let mut rows = Vec::new();
+    if s.wallpaper_preview.is_some() {
+        rows.push(Row::new(l.among("应用为壁纸", "套用為桌布", "Apply wallpaper")));
+        actions.push(Action::ApplyWallpaperPreview);
+    }
+    rows.push(Row::new(l.among("返回图片列表", "返回圖片清單", "Back to images")));
+    actions.push(Action::Back);
+    let back = widgets::list(&mut c, t, f, bottom + t.m.card_gap, &rows);
+    let out = hits(&back.rows, &actions);
+    Frame::new(t, fit(c, t, back.bottom), out, l.among("图片预览", "圖片預覽", "Image preview"), top)
 }
 
 #[cfg(test)]

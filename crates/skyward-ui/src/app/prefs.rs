@@ -8,6 +8,9 @@ use jiff::tz::TimeZone;
 /// The settings' sliders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slider {
+    WallpaperOverlay,
+    WallpaperCard,
+    WallpaperBlur,
     Brightness,
     /// How strongly the motor taps.
     Vibration,
@@ -419,6 +422,9 @@ impl App {
     /// Where a slider stands, as a share of its span.
     pub(super) fn level(&self, which: Slider) -> f32 {
         match which {
+            Slider::WallpaperOverlay => self.state.appearance_edit.as_ref().map_or(self.state.appearance.overlay, |e| e.draft.overlay) as f32 / 100.0,
+            Slider::WallpaperCard => self.state.appearance_edit.as_ref().map_or(self.state.appearance.card_opacity, |e| e.draft.card_opacity) as f32 / 100.0,
+            Slider::WallpaperBlur => self.state.appearance_edit.as_ref().map_or(self.state.appearance.blur, |e| e.draft.blur) as f32 / 24.0,
             Slider::Brightness => slider_place(self.state.brightness),
             Slider::Vibration => self.state.vibration,
         }
@@ -429,9 +435,22 @@ impl App {
     /// again.
     pub(super) fn set_level(&mut self, t: &Theme, which: Slider, track: Rect, level: f32) {
         let level = level.clamp(0.0, 1.0);
+        if matches!(which, Slider::WallpaperOverlay | Slider::WallpaperCard | Slider::WallpaperBlur) {
+            if let Some(edit) = &mut self.state.appearance_edit {
+                match which {
+                    Slider::WallpaperOverlay => edit.draft.overlay = (level * 100.0).round() as u8,
+                    Slider::WallpaperCard => edit.draft.card_opacity = (level * 100.0).round() as u8,
+                    Slider::WallpaperBlur => edit.draft.blur = (level * 24.0).round() as u8,
+                    _ => unreachable!(),
+                }
+            }
+            self.refresh();
+            return;
+        }
         match which {
             Slider::Brightness => self.state.brightness = brightness_at(level),
             Slider::Vibration => self.state.vibration = level,
+            Slider::WallpaperOverlay | Slider::WallpaperCard | Slider::WallpaperBlur => unreachable!(),
         }
         if let Some(fr) = self.frame.as_mut() {
             fr.canvas.fill_rect(track.x, track.y, track.w, track.h, t.pal.card);
@@ -446,6 +465,61 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::testing::*;
+    #[test]
+    fn wallpaper_directory_picker_returns_without_saving_draft() {
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.state.appearance.directory = "/sdcard/Pictures".into();
+        app.act(Action::BeginWallpaperAppearance, 1);
+        assert_eq!(app.act(Action::ChooseWallpaperDirectory, 2),
+            vec![Effect::ReadDir("/sdcard/Pictures".into())]);
+        assert_eq!(app.screen(), Screen::Files);
+        app.state.files.path = "/sdcard/DCIM".into();
+        app.state.files.entries = Ok(Vec::new());
+        app.act(Action::UseWallpaperDirectory, 3);
+        assert_eq!(app.screen(), Screen::WallpaperAppearance);
+        assert!(!app.state.choosing_wallpaper_directory);
+        assert_eq!(app.state.appearance.directory, "/sdcard/Pictures");
+        assert_eq!(app.state.appearance_edit.as_ref().unwrap().draft.directory, "/sdcard/DCIM");
+        app.act(Action::ChooseWallpaperDirectory, 4);
+        app.state.files.path = "/sdcard/Download".into();
+        app.act(Action::CancelWallpaperDirectory, 5);
+        assert_eq!(app.screen(), Screen::WallpaperAppearance);
+        assert_eq!(app.state.appearance_edit.as_ref().unwrap().draft.directory, "/sdcard/DCIM");
+        app.act(Action::SaveWallpaperAppearance, 6);
+        assert_eq!(app.state.appearance.directory, "/sdcard/DCIM");
+    }
+
+    #[test]
+    fn wallpaper_draft_save_cancel_and_directory_round_trip() {
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        let original = app.state.appearance.clone();
+        app.act(Action::BeginWallpaperAppearance, 1);
+        assert_eq!(app.screen(), Screen::WallpaperAppearance);
+        app.state.appearance_edit.as_mut().unwrap().draft.overlay = 23;
+        app.act(Action::CancelWallpaperAppearance, 2);
+        assert_eq!(app.state.appearance, original);
+        assert!(app.state.appearance_edit.is_none());
+        app.act(Action::BeginWallpaperAppearance, 3);
+        let draft = &mut app.state.appearance_edit.as_mut().unwrap().draft;
+        draft.directory = "/sdcard/Pictures/壁纸".into();
+        draft.overlay = 23;
+        app.act(Action::SaveWallpaperAppearance, 4);
+        assert_eq!(app.state.appearance.overlay, 23);
+        let saved = Settings::read(&Settings::of(&app.state).text()).unwrap();
+        let mut restored = State::default();
+        saved.apply(&mut restored);
+        assert_eq!(restored.appearance, app.state.appearance);
+    }
+    #[test]
+    fn leaving_wallpaper_settings_discards_draft() {
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.act(Action::BeginWallpaperAppearance, 1);
+        app.state.appearance_edit.as_mut().unwrap().draft.blur = 15;
+        app.act(Action::Back, 2);
+        assert!(app.state.appearance_edit.is_none());
+        assert_eq!(app.state.appearance.blur, 0);
+    }
+
 
     #[test]
     fn the_file_transfer_switch_has_the_runtime_follow_it() {

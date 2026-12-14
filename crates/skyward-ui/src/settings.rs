@@ -29,6 +29,7 @@ const LOG_PLACES: [&str; 2] = ["temporary", "storage"];
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub appearance: crate::appearance::Appearance,
     /// The language chosen on the language page, as a locale; none while
     /// the pages speak the one the system names.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +134,7 @@ impl Settings {
     /// The settings `state` holds.
     pub fn of(state: &State) -> Settings {
         Settings {
+            appearance: state.appearance.clone(),
             language: state.language_chosen.then(|| state.lang.tag().to_string()),
             spoken: Some(state.lang.tag().to_string()),
             dark: state.dark,
@@ -187,6 +189,7 @@ impl Settings {
     /// a slider's place between its ends, a time, a time zone, a part or a
     /// place they offer. Any other stays as it is.
     pub fn apply(&self, state: &mut State) {
+        state.appearance = self.appearance.clone().normalized();
         if let Some(lang) = self.chosen() {
             state.lang = lang;
             state.language_chosen = true;

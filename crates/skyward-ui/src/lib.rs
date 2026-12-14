@@ -17,6 +17,8 @@ pub mod motion;
 pub mod pages;
 pub mod search;
 pub mod settings;
+pub mod appearance;
+pub mod gallery;
 pub mod slots;
 pub mod sprite;
 pub mod surface;
@@ -33,3 +35,5 @@ pub use lang::Lang;
 pub use pages::Ctx;
 pub use surface::Surface;
 pub use theme::Theme;
+
+pub mod wallpaper;

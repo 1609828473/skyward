@@ -28,6 +28,12 @@ impl App {
     /// it on screen, the rest as they come into view; or, where only some
     /// rows changed, those rows.
     pub fn frame(&mut self, f: &Fonts, info: &DeviceInfo) -> &Frame {
+        let blur = self.state.appearance_edit.as_ref().map_or(self.state.appearance.blur, |e| e.draft.blur);
+        if let Some(image) = &self.state.wallpaper {
+            if self.state.wallpaper_blurred.as_ref().is_none_or(|(held, _)| *held != blur) {
+                self.state.wallpaper_blurred = Some((blur, image.blurred(blur)));
+            }
+        } else { self.state.wallpaper_blurred = None; }
         let w = self.pane_w();
         self.render(f, info, w)
     }
