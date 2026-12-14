@@ -669,7 +669,8 @@ impl App {
     pub(super) fn paint_knob(&mut self, t: &Theme, f: &Fonts, which: Confirm, track: Rect) {
         let (label, danger) = pages::confirm_label(which, &self.state);
         if let Some(fr) = self.frame.as_mut() {
-            fr.canvas.fill_rect(track.x, track.y, track.w, track.h, t.pal.bg);
+            let background = if self.state.wallpaper.is_some() { t.pal.bg.with_alpha(0) } else { t.pal.bg };
+            fr.canvas.fill_rect(track.x, track.y, track.w, track.h, background);
             widgets::confirm(&mut fr.canvas, t, f, track.y, label, danger, self.state.confirm);
         }
         self.layer = None;
