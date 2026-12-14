@@ -4154,7 +4154,7 @@ fn root_module_status(m: &skyward_modules::root_manager::Entry, l: Lang) -> Stri
     if m.problem.is_some() { status.push(l.among("元数据异常", "中繼資料異常", "Invalid metadata")); }
     if m.pending_removal { status.push(l.among("待移除", "待移除", "Pending removal")); }
     if m.pending_update { status.push(l.among("待更新", "待更新", "Pending update")); }
-    status.push(if m.disabled { l.among("已禁用", "已停用", "Disabled") } else { l.among("未禁用", "未停用", "Not disabled") });
+    status.push(if m.disabled { l.among("未启动", "未啟動", "Disabled for next boot") } else { l.among("已启动", "已啟動", "Enabled for next boot") });
     status.join(" · ")
 }
 pub fn root_modules(cx: &Ctx) -> Frame {
@@ -4183,7 +4183,7 @@ pub fn root_modules(cx: &Ctx) -> Frame {
             }
         }
     }
-    y = widgets::footnote(&mut c, t, f, y, l.among("点击查看详情和启停；标记状态不代表本次启动已加载。", "點擊檢視詳情與啟停；標記不代表已載入。", "Open details to enable or disable; marker state does not indicate loaded modules."));
+    y = widgets::footnote(&mut c, t, f, y, l.among("点击查看详情和启停；已启动／未启动表示下次系统启动设置，不代表当前已加载。", "點擊檢視詳情與啟停；標記不代表已載入。", "Open details to enable or disable; marker state does not indicate loaded modules."));
     Frame::new(t, fit(c, t, y), out, l.among("模块管理", "模組管理", "Root modules"), top)
 }
 pub fn root_module_detail(cx: &Ctx) -> Frame {

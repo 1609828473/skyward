@@ -1772,6 +1772,20 @@ impl<'a> Pages<'a> {
             }
             Work::Menu | Work::Exit | Work::Fastboot | Work::PromptWipeData | Work::Unsupported(_) => {}
         }
+        // Open data on a normal start before trying a remembered credential.
+        if matches!(self.request.work, Work::Menu | Work::Exit)
+            && self.app.state.remember_password
+            && self.decryptor.is_none()
+            && remembered::load().is_some()
+        {
+            match Decryptor::start(decrypt::Job::Open) {
+                Ok(worker) => {
+                    self.decryptor = Some(worker);
+                    self.app.asked_opening();
+                }
+                Err(error) => eprintln!("automatic data opening could not start: {error:#}"),
+            }
+        }
         // A switch asked for finishes one cut off before itself; fastboot leaves
         // /metadata to fastbootd until the recovery's pages come up.
         if let (Some(worker), false, false) = (self.systems_worker.as_mut(), self.switch_asked, self.fastboot) {
@@ -1808,6 +1822,11 @@ impl<'a> Pages<'a> {
                 None
             });
             self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
+            // Set hidden SSIDs before the first power-on scan.
+            self.named = self.app.state.saved.hidden();
+            if let Some(worker) = &self.wlan {
+                worker.send(wlan::Command::Named(self.named.clone()));
+            }
             if !self.fastboot && !self.request.work.lasts() {
                 self.resume_wlan()?;
             }
@@ -2546,7 +2565,14 @@ impl Pages<'_> {
             }
         }
         let wlan_on = self.app.state.wlan.as_ref().is_some_and(|w| w.power == WlanPower::On);
-        if self.app.screen() == Screen::Wlan && wlan_on && self.scanned_at.elapsed() >= SCAN_EVERY {
+        // Retry discovery outside the WLAN page too when saved networks
+        // exist and no join is in progress. Never interrupt an active join.
+        let reconnect_scan = !self.app.state.saved.all().is_empty()
+            && self.app.state.wlan.as_ref().is_some_and(|w| w.joined.is_none())
+            && self.app.state.asked_join.is_none();
+        if (self.app.screen() == Screen::Wlan || reconnect_scan)
+            && wlan_on && self.scanned_at.elapsed() >= SCAN_EVERY
+        {
             self.scanned_at = Instant::now();
             wlan_worker(&self.wlan)?.send(wlan::Command::Scan);
         }
