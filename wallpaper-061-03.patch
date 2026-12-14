@@ -1,0 +1,1373 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1471,6 +1471,12 @@
+  "getrandom 0.4.3",
+  "libc",
+ ]
++
++[[package]]
++name = "jpeg-decoder"
++version = "0.3.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+ 
+ [[package]]
+ name = "js-sys"
+@@ -2792,6 +2798,7 @@
+  "icu_locale_core",
+  "icu_plurals",
+  "jiff",
++ "jpeg-decoder",
+  "libc",
+  "png",
+  "proc-macro2",
+@@ -2806,6 +2813,7 @@
+  "skyward-vab",
+  "svgtypes",
+  "syn 2.0.119",
++ "tempfile",
+  "tiny-skia",
+  "toml",
+  "ttf-parser",
+--- a/crates/skyward/src/main.rs
++++ b/crates/skyward/src/main.rs
+@@ -39,6 +39,8 @@
+ mod services;
+ #[cfg(target_os = "android")]
+ mod settings;
++#[cfg(target_os = "android")]
++mod wallpaper_store;
+ #[cfg(any(target_os = "android", test))]
+ mod remembered;
+ #[cfg(test)]
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -1491,6 +1491,10 @@
+         };
+         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
+         app.set_screen_corners(cfg.display.corner_radius as f32);
++        match crate::wallpaper_store::load((w, h)) {
++            Ok(image) => app.state.wallpaper = image,
++            Err(error) => eprintln!("saved wallpaper unavailable: {error:#}"),
++        }
+         // The settings kept from the starts before, read before the port came
+         // up, are back before the first frame, and before file transfer
+         // starts with its switch and the time zone. The pages speak the
+@@ -3005,6 +3009,49 @@
+                 self.app.report(&message, now);
+                 self.app.refresh();
+             }
++            Effect::StoreImageWallpaper(image) => {
++                if self.fastboot || self.installer.is_some() || self.merger.is_some()
++                    || self.eraser.is_some() || self.backuper.is_some() || self.part_worker.is_some()
++                    || self.systems_worker.as_ref().is_some_and(systems::Worker::busy)
++                {
++                    self.app.report("Storage is busy; save wallpaper after the current task finishes", now);
++                    return Ok(());
++                }
++                match crate::wallpaper_store::save(image.as_ref()) {
++                    Ok(()) => {
++                        self.app.state.wallpaper_blurred = None;
++                        self.app.state.wallpaper = image;
++                        self.app.refresh();
++                        self.app.report("壁纸已保存 / Wallpaper saved", now);
++                    }
++                    Err(error) => self.app.report(&format!("{error:#}"), now),
++                }
++            }
++            Effect::DecodeWallpaperPreview(path) => {
++                use std::io::Read;
++                use std::os::unix::fs::OpenOptionsExt;
++                let decoded = (|| -> Result<skyward_ui::wallpaper::Wallpaper> {
++                    ensure!(self.app.state.data.storage_open(), "Decrypt data first");
++                    let file = fs::OpenOptions::new().read(true)
++                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
++                    let meta = file.metadata()?;
++                    ensure!(meta.is_file() && meta.len() <= skyward_ui::wallpaper::MAX_FILE as u64, "Invalid image size/type");
++                    let mut bytes = Vec::new();
++                    file.take(skyward_ui::wallpaper::MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
++                    skyward_ui::wallpaper::Wallpaper::decode(&bytes, (self.cfg.display.width, self.cfg.display.height))
++                })();
++                match decoded {
++                    Ok(image) => self.app.state.wallpaper_preview = Some(image),
++                    Err(e) => self.app.state.wallpaper_preview_error = Some(format!("{e:#}")),
++                }
++                self.app.refresh();
++            }
++            Effect::ReadWallpaperGallery(directory) => {
++                self.app.state.wallpaper_gallery = if self.app.state.data.storage_open() {
++                    skyward_ui::gallery::read(Path::new(&directory)).map_err(|e| format!("{}: {e}", directory))
++                } else { Err("请先解密 data / Decrypt data first".into()) };
++                self.app.refresh();
++            }
+             Effect::ReadRootModules => {
+                 self.app.state.root_modules = if self.app.state.data.storage_open() {
+                     skyward_modules::root_manager::scan(Path::new("/data/adb/modules"), Path::new("/data/adb/modules_update"))
+--- /dev/null
++++ b/crates/skyward/src/wallpaper_store.rs
+@@ -0,0 +1,52 @@
++//! Persistent wallpaper copy, separate from credentials and source images.
++use anyhow::{Context, Result};
++use skyward_ui::wallpaper::{Wallpaper, MAX_FILE};
++use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, os::unix::fs::OpenOptionsExt, path::Path};
++const DIR: &str = "/metadata/skyward";
++const IMAGE: &str = "/metadata/skyward/wallpaper.png";
++const TEMP: &str = "/metadata/skyward/wallpaper.png.new";
++pub fn load(screen: (u32, u32)) -> Result<Option<Wallpaper>> {
++    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(IMAGE) {
++        Ok(file) => file,
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
++        Err(e) => return Err(e).context("open saved wallpaper"),
++    };
++    let meta = file.metadata()?;
++    anyhow::ensure!(meta.is_file() && meta.len() <= MAX_FILE as u64, "invalid saved wallpaper");
++    let mut bytes = Vec::new();
++    file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
++    Ok(Some(Wallpaper::decode(&bytes, screen)?))
++}
++pub fn save(image: Option<&Wallpaper>) -> Result<()> {
++    skyward_vab::metadata_writable(true).context("open wallpaper storage for writing")?;
++    let written = (|| -> Result<()> {
++        fs::create_dir_all(DIR)?;
++        anyhow::ensure!(!fs::symlink_metadata(DIR)?.file_type().is_symlink(), "wallpaper directory is a link");
++        if let Some(image) = image {
++            // Remove only an abandoned temporary entry; never follow it.
++            match fs::remove_file(TEMP) {
++                Ok(()) => (),
++                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
++                Err(e) => return Err(e.into()),
++            }
++            let mut temp = OpenOptions::new().write(true).create_new(true).mode(0o600)
++                .custom_flags(libc::O_NOFOLLOW).open(TEMP)?;
++            image.write_png(&mut temp)?;
++            temp.flush()?;
++            temp.sync_all()?;
++            fs::rename(TEMP, IMAGE)?;
++        } else {
++            match fs::remove_file(IMAGE) {
++                Ok(()) => (),
++                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
++                Err(e) => return Err(e.into()),
++            }
++        }
++        File::open(Path::new(DIR))?.sync_all()?;
++        Ok(())
++    })();
++    if written.is_err() { let _ = fs::remove_file(TEMP); }
++    let restored = skyward_vab::metadata_writable(false).context("restore wallpaper storage read-only");
++    written?;
++    restored
++}
+--- a/crates/skyward-ui/Cargo.toml
++++ b/crates/skyward-ui/Cargo.toml
+@@ -25,6 +25,7 @@
+ jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always"] }
+ # Screenshots are saved as PNG.
+ png = "0.17.16"
++jpeg-decoder = { version = "0.3.2", default-features = false }
+ # The settings are kept between starts as a JSON file.
+ serde = { workspace = true }
+ serde_json = "1.0.154"
+@@ -57,6 +58,7 @@
+ toml = { workspace = true }
+ 
+ [dev-dependencies]
++tempfile = "3.27.0"
+ # The test that the typeface draws every text the pages write reads them
+ # from the source and from each language's file.
+ proc-macro2 = "1.0.107"
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -7,6 +7,84 @@
+     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
+         let l = self.state.lang;
+         match action {
++            Action::ChooseWallpaperDirectory => {
++                self.state.choosing_wallpaper_directory = true;
++                self.state.ticked = None;
++                self.state.clip = None;
++                let directory = self.state.appearance_edit.as_ref()
++                    .map_or(&self.state.appearance, |e| &e.draft).directory.clone();
++                self.state.files = Folder::new(&directory);
++                self.open(Screen::Files);
++                return vec![Effect::ReadDir(directory)];
++            }
++            Action::UseWallpaperDirectory => {
++                if self.state.choosing_wallpaper_directory && self.state.files.entries.is_ok()
++                    && crate::appearance::Appearance::valid_directory(&self.state.files.path)
++                    && let Some(edit) = &mut self.state.appearance_edit
++                {
++                    edit.draft.directory = self.state.files.path.clone();
++                    self.state.choosing_wallpaper_directory = false;
++                    self.leave(true);
++                    self.stack.pop();
++                    self.settle_page();
++                    self.refresh();
++                }
++            }
++            Action::CancelWallpaperDirectory => {
++                self.state.choosing_wallpaper_directory = false;
++                self.leave(true);
++                self.stack.pop();
++                self.settle_page();
++                self.refresh();
++            }
++            Action::ApplyWallpaperPreview => {
++                if let Some(image) = &self.state.wallpaper_preview {
++                    return vec![Effect::StoreImageWallpaper(Some(image.clone()))];
++                }
++            }
++            Action::ClearImageWallpaper => return vec![Effect::StoreImageWallpaper(None)],
++            Action::PreviewWallpaperImage(index) => {
++                if let Some(path) = self.state.wallpaper_gallery.as_ref().ok().and_then(|g| g.images.get(index)).cloned() {
++                    self.state.wallpaper_preview = None;
++                    self.state.wallpaper_preview_error = None;
++                    self.open(Screen::WallpaperImagePreview);
++                    return vec![Effect::DecodeWallpaperPreview(path.to_string_lossy().into_owned())];
++                }
++            }
++            Action::BrowseWallpaperImages => {
++                let directory = self.state.appearance_edit.as_ref()
++                    .map_or(&self.state.appearance, |e| &e.draft).directory.clone();
++                self.state.wallpaper_page = 0;
++                self.open(Screen::WallpaperGallery);
++                return vec![Effect::ReadWallpaperGallery(directory)];
++            }
++            Action::WallpaperPage(next) => {
++                let count = self.state.wallpaper_gallery.as_ref().map_or(0, |g| g.images.len());
++                let last = count.saturating_sub(1) / 24;
++                self.state.wallpaper_page = if next { self.state.wallpaper_page.saturating_add(1).min(last) }
++                    else { self.state.wallpaper_page.saturating_sub(1) };
++                self.refresh();
++            }
++            Action::BeginWallpaperAppearance => {
++                self.state.appearance_edit = Some(crate::appearance::Editing::begin(&self.state.appearance));
++                self.open(Screen::WallpaperAppearance);
++            }
++            Action::SaveWallpaperAppearance => {
++                if let Some(edit) = self.state.appearance_edit.take() {
++                    self.state.appearance = edit.save();
++                }
++                return self.back(now);
++            }
++            Action::CancelWallpaperAppearance => {
++                self.state.appearance_edit = None;
++                return self.back(now);
++            }
++            Action::ResetWallpaperAppearance => {
++                if let Some(edit) = &mut self.state.appearance_edit {
++                    edit.draft.reset_parameters();
++                }
++                self.refresh();
++            }
+             Action::AskRemoveRootModule => {
+                 if let Some(m) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module))
+                     && !m.pending_update && !m.pending_removal
+@@ -437,6 +515,9 @@
+             }
+             Action::OpenEntry(i) => {
+                 let entry = self.state.files.entry(i).clone();
++                if self.state.choosing_wallpaper_directory && !matches!(entry.kind, FileKind::Folder { .. }) {
++                    return Vec::new();
++                }
+                 match entry.kind {
+                     FileKind::Folder { .. } | FileKind::Link { folder: true, .. } => {
+                         let scroll = self.top().1;
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -28,6 +28,12 @@
+     /// it on screen, the rest as they come into view; or, where only some
+     /// rows changed, those rows.
+     pub fn frame(&mut self, f: &Fonts, info: &DeviceInfo) -> &Frame {
++        let blur = self.state.appearance_edit.as_ref().map_or(self.state.appearance.blur, |e| e.draft.blur);
++        if let Some(image) = &self.state.wallpaper {
++            if self.state.wallpaper_blurred.as_ref().is_none_or(|(held, _)| *held != blur) {
++                self.state.wallpaper_blurred = Some((blur, image.blurred(blur)));
++            }
++        } else { self.state.wallpaper_blurred = None; }
+         let w = self.pane_w();
+         self.render(f, info, w)
+     }
+--- a/crates/skyward-ui/src/app/keys.rs
++++ b/crates/skyward-ui/src/app/keys.rs
+@@ -124,7 +124,7 @@
+                 self.adjusting.toggle();
+                 if self.adjusting {
+                     let said = match which {
+-                        Slider::Brightness => texts::toast::BRIGHTNESS_KEYS,
++                        Slider::WallpaperOverlay | Slider::WallpaperCard | Slider::WallpaperBlur | Slider::Brightness => texts::toast::BRIGHTNESS_KEYS,
+                         Slider::Vibration => texts::toast::VIBRATION_KEYS,
+                     };
+                     self.say(l.pick(said), now);
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -92,6 +92,9 @@
+ /// The pages of the recovery.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Screen {
++    WallpaperAppearance,
++    WallpaperGallery,
++    WallpaperImagePreview,
+     RootModules,
+     RootModuleDetail,
+     Decrypt,
+@@ -268,6 +271,18 @@
+ /// What a control does when touched.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum Action {
++    BeginWallpaperAppearance,
++    BrowseWallpaperImages,
++    PreviewWallpaperImage(usize),
++    ApplyWallpaperPreview,
++    ClearImageWallpaper,
++    ChooseWallpaperDirectory,
++    UseWallpaperDirectory,
++    CancelWallpaperDirectory,
++    WallpaperPage(bool),
++    SaveWallpaperAppearance,
++    CancelWallpaperAppearance,
++    ResetWallpaperAppearance,
+     RefreshRootModules,
+     ToggleRootModule,
+     AskRemoveRootModule,
+@@ -516,6 +531,9 @@
+ /// Work the runtime carries out on the UI's behalf.
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum Effect {
++    ReadWallpaperGallery(String),
++    DecodeWallpaperPreview(String),
++    StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
+     ReadRootModules,
+     RemoveRootModule { expected: skyward_modules::root_manager::Entry },
+     SetRootModule { expected: skyward_modules::root_manager::Entry, enabled: bool },
+@@ -1595,13 +1613,14 @@
+ 
+     pub fn theme(&self) -> Theme {
+         let w = self.pane_w();
+-        if self.state.dark {
+-            Theme::dark(w, self.h, self.px_per_dp)
+-        } else {
+-            Theme::light(w, self.h, self.px_per_dp)
+-        }
+-    }
+-
++        let mut theme = if self.state.dark { Theme::dark(w, self.h, self.px_per_dp) }
++            else { Theme::light(w, self.h, self.px_per_dp) };
++        if self.state.wallpaper.is_some() {
++            let prefs = self.state.appearance_edit.as_ref().map_or(&self.state.appearance, |e| &e.draft);
++            theme.pal.card.a = (u16::from(prefs.card_opacity.min(100)) * 255 / 100) as u8;
++        }
++        theme
++    }
+     pub fn screen(&self) -> Screen {
+         self.top().0
+     }
+--- a/crates/skyward-ui/src/app/nav.rs
++++ b/crates/skyward-ui/src/app/nav.rs
+@@ -146,6 +146,10 @@
+     pub(super) fn try_leave(&mut self, screen: Screen, climb: bool, now: u64, fx: &mut Vec<Effect>) -> bool {
+         let l = self.state.lang;
+         match screen {
++            Screen::WallpaperAppearance => {
++                self.state.appearance_edit = None;
++                self.state.wallpaper_blurred = None;
++            }
+             Screen::Mount => self.state.mount_failure = None,
+             // A slot picked and not switched to is put down.
+             Screen::Slot => self.state.next_slot = None,
+@@ -174,6 +178,7 @@
+                     fx.push(Effect::ReadDir(up));
+                     return false;
+                 }
++                self.state.choosing_wallpaper_directory = false;
+                 // Leaving the file manager puts picked entries down.
+                 self.state.clip = None;
+                 self.state.ticked = None;
+--- a/crates/skyward-ui/src/app/prefs.rs
++++ b/crates/skyward-ui/src/app/prefs.rs
+@@ -8,6 +8,9 @@
+ /// The settings' sliders.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Slider {
++    WallpaperOverlay,
++    WallpaperCard,
++    WallpaperBlur,
+     Brightness,
+     /// How strongly the motor taps.
+     Vibration,
+@@ -419,6 +422,9 @@
+     /// Where a slider stands, as a share of its span.
+     pub(super) fn level(&self, which: Slider) -> f32 {
+         match which {
++            Slider::WallpaperOverlay => self.state.appearance_edit.as_ref().map_or(self.state.appearance.overlay, |e| e.draft.overlay) as f32 / 100.0,
++            Slider::WallpaperCard => self.state.appearance_edit.as_ref().map_or(self.state.appearance.card_opacity, |e| e.draft.card_opacity) as f32 / 100.0,
++            Slider::WallpaperBlur => self.state.appearance_edit.as_ref().map_or(self.state.appearance.blur, |e| e.draft.blur) as f32 / 24.0,
+             Slider::Brightness => slider_place(self.state.brightness),
+             Slider::Vibration => self.state.vibration,
+         }
+@@ -429,9 +435,22 @@
+     /// again.
+     pub(super) fn set_level(&mut self, t: &Theme, which: Slider, track: Rect, level: f32) {
+         let level = level.clamp(0.0, 1.0);
++        if matches!(which, Slider::WallpaperOverlay | Slider::WallpaperCard | Slider::WallpaperBlur) {
++            if let Some(edit) = &mut self.state.appearance_edit {
++                match which {
++                    Slider::WallpaperOverlay => edit.draft.overlay = (level * 100.0).round() as u8,
++                    Slider::WallpaperCard => edit.draft.card_opacity = (level * 100.0).round() as u8,
++                    Slider::WallpaperBlur => edit.draft.blur = (level * 24.0).round() as u8,
++                    _ => unreachable!(),
++                }
++            }
++            self.refresh();
++            return;
++        }
+         match which {
+             Slider::Brightness => self.state.brightness = brightness_at(level),
+             Slider::Vibration => self.state.vibration = level,
++            Slider::WallpaperOverlay | Slider::WallpaperCard | Slider::WallpaperBlur => unreachable!(),
+         }
+         if let Some(fr) = self.frame.as_mut() {
+             fr.canvas.fill_rect(track.x, track.y, track.w, track.h, t.pal.card);
+@@ -446,6 +465,61 @@
+ mod tests {
+     use super::*;
+     use crate::app::testing::*;
++    #[test]
++    fn wallpaper_directory_picker_returns_without_saving_draft() {
++        let mut app = App::new(Screen::Settings, W, H, PPD);
++        app.state.appearance.directory = "/sdcard/Pictures".into();
++        app.act(Action::BeginWallpaperAppearance, 1);
++        assert_eq!(app.act(Action::ChooseWallpaperDirectory, 2),
++            vec![Effect::ReadDir("/sdcard/Pictures".into())]);
++        assert_eq!(app.screen(), Screen::Files);
++        app.state.files.path = "/sdcard/DCIM".into();
++        app.state.files.entries = Ok(Vec::new());
++        app.act(Action::UseWallpaperDirectory, 3);
++        assert_eq!(app.screen(), Screen::WallpaperAppearance);
++        assert!(!app.state.choosing_wallpaper_directory);
++        assert_eq!(app.state.appearance.directory, "/sdcard/Pictures");
++        assert_eq!(app.state.appearance_edit.as_ref().unwrap().draft.directory, "/sdcard/DCIM");
++        app.act(Action::ChooseWallpaperDirectory, 4);
++        app.state.files.path = "/sdcard/Download".into();
++        app.act(Action::CancelWallpaperDirectory, 5);
++        assert_eq!(app.screen(), Screen::WallpaperAppearance);
++        assert_eq!(app.state.appearance_edit.as_ref().unwrap().draft.directory, "/sdcard/DCIM");
++        app.act(Action::SaveWallpaperAppearance, 6);
++        assert_eq!(app.state.appearance.directory, "/sdcard/DCIM");
++    }
++
++    #[test]
++    fn wallpaper_draft_save_cancel_and_directory_round_trip() {
++        let mut app = App::new(Screen::Settings, W, H, PPD);
++        let original = app.state.appearance.clone();
++        app.act(Action::BeginWallpaperAppearance, 1);
++        assert_eq!(app.screen(), Screen::WallpaperAppearance);
++        app.state.appearance_edit.as_mut().unwrap().draft.overlay = 23;
++        app.act(Action::CancelWallpaperAppearance, 2);
++        assert_eq!(app.state.appearance, original);
++        assert!(app.state.appearance_edit.is_none());
++        app.act(Action::BeginWallpaperAppearance, 3);
++        let draft = &mut app.state.appearance_edit.as_mut().unwrap().draft;
++        draft.directory = "/sdcard/Pictures/壁纸".into();
++        draft.overlay = 23;
++        app.act(Action::SaveWallpaperAppearance, 4);
++        assert_eq!(app.state.appearance.overlay, 23);
++        let saved = Settings::read(&Settings::of(&app.state).text()).unwrap();
++        let mut restored = State::default();
++        saved.apply(&mut restored);
++        assert_eq!(restored.appearance, app.state.appearance);
++    }
++    #[test]
++    fn leaving_wallpaper_settings_discards_draft() {
++        let mut app = App::new(Screen::Settings, W, H, PPD);
++        app.act(Action::BeginWallpaperAppearance, 1);
++        app.state.appearance_edit.as_mut().unwrap().draft.blur = 15;
++        app.act(Action::Back, 2);
++        assert!(app.state.appearance_edit.is_none());
++        assert_eq!(app.state.appearance.blur, 0);
++    }
++
+ 
+     #[test]
+     fn the_file_transfer_switch_has_the_runtime_follow_it() {
+--- a/crates/skyward-ui/src/app/split.rs
++++ b/crates/skyward-ui/src/app/split.rs
+@@ -38,7 +38,7 @@
+         | Screen::Filesystem
+         | Screen::PartWork
+         | Screen::Logs => Some(Screen::Advanced),
+-        Screen::Settings
++        Screen::WallpaperImagePreview | Screen::WallpaperGallery | Screen::WallpaperAppearance | Screen::Settings
+         | Screen::ScreenOff
+         | Screen::Language
+         | Screen::TimeZone
+--- a/crates/skyward-ui/src/app/state.rs
++++ b/crates/skyward-ui/src/app/state.rs
+@@ -20,6 +20,15 @@
+ /// stands.
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct State {
++    pub appearance: crate::appearance::Appearance,
++    pub wallpaper_gallery: Result<crate::gallery::Gallery, String>,
++    pub wallpaper_page: usize,
++    pub wallpaper_preview: Option<crate::wallpaper::Wallpaper>,
++    pub wallpaper: Option<crate::wallpaper::Wallpaper>,
++    pub wallpaper_blurred: Option<(u8, crate::wallpaper::Wallpaper)>,
++    pub wallpaper_preview_error: Option<String>,
++    pub choosing_wallpaper_directory: bool,
++    pub appearance_edit: Option<crate::appearance::Editing>,
+     pub root_modules: Result<Vec<skyward_modules::root_manager::Entry>, String>,
+     pub selected_root_module: usize,
+     pub remove_root_module: Option<skyward_modules::root_manager::Entry>,
+@@ -315,6 +324,15 @@
+             root_modules: Ok(Vec::new()),
+             selected_root_module: 0,
+             remove_root_module: None,
++            appearance: crate::appearance::Appearance::default(),
++            wallpaper_gallery: Err("尚未读取 / Not loaded".into()),
++            wallpaper_page: 0,
++            wallpaper_preview: None,
++            wallpaper: None,
++            wallpaper_blurred: None,
++            wallpaper_preview_error: None,
++            choosing_wallpaper_directory: false,
++            appearance_edit: None,
+             mounts: Ok(Vec::new()),
+             mount_failure: None,
+             backup: [true, true, false, false, true],
+--- /dev/null
++++ b/crates/skyward-ui/src/appearance.rs
+@@ -0,0 +1,100 @@
++//! Wallpaper preferences and edit transactions; no device I/O.
++use serde::{Deserialize, Serialize};
++use std::path::{Component, Path};
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Appearance {
++    pub directory: String,
++    /// Background theme-colour overlay, 0..=100 percent.
++    pub overlay: u8,
++    /// Card background opacity, independent of text/icons.
++    pub card_opacity: u8,
++    /// Wallpaper-only blur radius at the bounded working resolution.
++    pub blur: u8,
++}
++impl Default for Appearance {
++    fn default() -> Self {
++        Self { directory: "/sdcard/Skyward/wallpaper".into(), overlay: 55, card_opacity: 90, blur: 0 }
++    }
++}
++impl Appearance {
++    pub fn valid_directory(value: &str) -> bool {
++        if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) { return false; }
++        let p = Path::new(value);
++        p.is_absolute() && p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
++    }
++    pub fn normalized(mut self) -> Self {
++        let defaults = Self::default();
++        if !Self::valid_directory(&self.directory) { self.directory = defaults.directory; }
++        self.overlay = self.overlay.min(100);
++        self.card_opacity = self.card_opacity.min(100);
++        self.blur = self.blur.min(24);
++        self
++    }
++    /// Reset appearance parameters without forgetting the chosen photo folder.
++    pub fn reset_parameters(&mut self) {
++        let directory = self.directory.clone();
++        *self = Self { directory, ..Self::default() };
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Editing {
++    original: Appearance,
++    pub draft: Appearance,
++}
++impl Editing {
++    pub fn begin(saved: &Appearance) -> Self {
++        Self { original: saved.clone(), draft: saved.clone() }
++    }
++    pub fn save(self) -> Appearance { self.draft.normalized() }
++    pub fn cancel(self) -> Appearance { self.original }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn old_settings_and_partial_settings_keep_defaults() {
++        let empty: Appearance = serde_json::from_str("{}").unwrap();
++        assert_eq!(empty, Appearance::default());
++        let partial: Appearance = serde_json::from_str(r#"{"overlay":20}"#).unwrap();
++        assert_eq!(partial.overlay, 20);
++        assert_eq!(partial.directory, empty.directory);
++    }
++    #[test]
++    fn saved_folder_and_parameters_round_trip() {
++        let saved = Appearance { directory: "/sdcard/Pictures/壁纸".into(), overlay: 30, card_opacity: 70, blur: 8 };
++        let restored: Appearance = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
++        assert_eq!(restored, saved);
++    }
++    #[test]
++    fn cancellation_discards_preview_changes() {
++        let saved = Appearance::default();
++        let mut edit = Editing::begin(&saved);
++        edit.draft.overlay = 10;
++        edit.draft.directory = "/sdcard/Pictures".into();
++        assert_eq!(edit.cancel(), saved);
++    }
++    #[test]
++    fn reset_preserves_folder_and_save_checks_bounds() {
++        let saved = Appearance { directory: "/sdcard/Pictures".into(), ..Appearance::default() };
++        let mut edit = Editing::begin(&saved);
++        edit.draft.blur = 20;
++        edit.draft.reset_parameters();
++        assert_eq!(edit.draft, saved);
++        edit.draft.overlay = 255;
++        edit.draft.card_opacity = 255;
++        edit.draft.blur = 255;
++        let result = edit.save();
++        assert_eq!((result.overlay, result.card_opacity, result.blur), (100, 100, 24));
++    }
++    #[test]
++    fn folders_reject_relative_parent_and_control_characters() {
++        for bad in ["", "Pictures", "/sdcard/../data", "/sdcard/a\nb"] {
++            assert!(!Appearance::valid_directory(bad), "{bad:?}");
++        }
++        assert!(Appearance::valid_directory("/sdcard/My Pictures/壁纸"));
++    }
++}
+--- /dev/null
++++ b/crates/skyward-ui/src/gallery.rs
+@@ -0,0 +1,76 @@
++//! Bounded wallpaper directory listing. No decoding or writes.
++use std::{fs, io, path::{Path, PathBuf}};
++const MAX_IMAGES: usize = 2048;
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Gallery {
++    pub directory: PathBuf,
++    pub images: Vec<PathBuf>,
++    pub truncated: bool,
++}
++pub fn is_image(path: &Path) -> bool {
++    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
++        ["png", "jpg", "jpeg"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
++    })
++}
++pub fn read(directory: &Path) -> io::Result<Gallery> {
++    let metadata = fs::symlink_metadata(directory)?;
++    if !metadata.is_dir() || metadata.file_type().is_symlink() {
++        return Err(io::Error::new(io::ErrorKind::InvalidInput, "wallpaper source must be a real directory"));
++    }
++    let mut images = Vec::new();
++    let mut truncated = false;
++    for entry in fs::read_dir(directory)? {
++        let entry = entry?;
++        if !is_image(&entry.path()) || !entry.file_type()?.is_file() { continue; }
++        if images.len() == MAX_IMAGES { truncated = true; break; }
++        images.push(entry.path());
++    }
++    images.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
++    Ok(Gallery { directory: directory.to_owned(), images, truncated })
++}
++impl Gallery {
++    /// At most one page is rendered; no image is decoded while enumerating.
++    pub fn page(&self, index: usize, page_size: usize) -> &[PathBuf] {
++        let size = page_size.clamp(1, 48);
++        let start = index.saturating_mul(size).min(self.images.len());
++        let end = start.saturating_add(size).min(self.images.len());
++        &self.images[start..end]
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn lists_images_without_following_links_or_subfolders() {
++        use std::os::unix::fs::symlink;
++        let dir = tempfile::tempdir().unwrap();
++        for name in ["b.PNG", "a.jpeg", "notes.txt"] { fs::write(dir.path().join(name), b"not decoded").unwrap(); }
++        fs::create_dir(dir.path().join("folder.jpg")).unwrap();
++        symlink(dir.path().join("b.PNG"), dir.path().join("linked.png")).unwrap();
++        let listing = read(dir.path()).unwrap();
++        assert_eq!(listing.images.len(), 2);
++        assert_eq!(listing.images[0].file_name().unwrap(), "a.jpeg");
++        assert!(!listing.truncated);
++    }
++    #[test]
++    fn missing_and_empty_folders_are_distinct() {
++        let dir = tempfile::tempdir().unwrap();
++        assert!(read(dir.path()).unwrap().images.is_empty());
++        assert_eq!(read(&dir.path().join("missing")).unwrap_err().kind(), io::ErrorKind::NotFound);
++    }
++    #[test]
++    fn page_bounds_cannot_overflow() {
++        let gallery = Gallery { directory: "/example".into(), images: (0..55).map(|i| PathBuf::from(format!("{i}.png"))).collect(), truncated: false };
++        assert_eq!(gallery.page(0, 500).len(), 48);
++        assert_eq!(gallery.page(1, 48).len(), 7);
++        assert!(gallery.page(usize::MAX, 48).is_empty());
++    }
++    #[test]
++    fn limits_directory_results() {
++        let dir = tempfile::tempdir().unwrap();
++        for n in 0..MAX_IMAGES + 1 { fs::write(dir.path().join(format!("{n}.png")), b"").unwrap(); }
++        let listing = read(dir.path()).unwrap();
++        assert_eq!(listing.images.len(), MAX_IMAGES);
++        assert!(listing.truncated);
++    }
++}
+--- a/crates/skyward-ui/src/lib.rs
++++ b/crates/skyward-ui/src/lib.rs
+@@ -17,6 +17,8 @@
+ pub mod pages;
+ pub mod search;
+ pub mod settings;
++pub mod appearance;
++pub mod gallery;
+ pub mod slots;
+ pub mod sprite;
+ pub mod surface;
+@@ -33,3 +35,5 @@
+ pub use pages::Ctx;
+ pub use surface::Surface;
+ pub use theme::Theme;
++
++pub mod wallpaper;
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -67,6 +67,9 @@
+         Screen::Decrypt => decrypt(cx),
+         Screen::Home => home(cx),
+         Screen::Settings => settings(cx),
++        Screen::WallpaperAppearance => wallpaper_appearance(cx),
++        Screen::WallpaperGallery => wallpaper_gallery(cx),
++        Screen::WallpaperImagePreview => wallpaper_image_preview(cx),
+         Screen::Reboot => reboot(cx),
+         Screen::Wipe => wipe(cx),
+         Screen::FactoryReset => reset(cx),
+@@ -181,7 +184,14 @@
+ fn sheet(cx: &Ctx, h: u32, bg: Rgba) -> Canvas {
+     let w = cx.t.m.w;
+     let Band { rows, cols } = cx.band.unwrap_or(Band { rows: (0, h), cols: (0, w) });
+-    Canvas::band(w, h, rows.0..rows.1, cols.0..cols.1, bg)
++    let mut canvas = Canvas::band(w, h, rows.0..rows.1, cols.0..cols.1, bg);
++    if bg == cx.t.pal.bg && let Some(image) = &cx.state.wallpaper {
++        let prefs = cx.state.appearance_edit.as_ref().map_or(&cx.state.appearance, |e| &e.draft);
++        let image = cx.state.wallpaper_blurred.as_ref().filter(|(radius, _)| *radius == prefs.blur)
++            .map_or(image, |(_, image)| image);
++        image.paint_page(&mut canvas, bg, prefs.overlay, cx.t.m.h);
++    }
++    canvas
+ }
+ 
+ fn page(cx: &Ctx) -> Canvas {
+@@ -405,7 +415,10 @@
+         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
+     ]);
+     out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
+-    y = widgets::section(&mut c, t, f, general.bottom, "USB");
++    let appearance = widgets::list(&mut c, t, f, general.bottom + t.m.card_gap,
++        &[Row::new(l.among("图片壁纸与外观", "圖片桌布與外觀", "Wallpaper and appearance"))]);
++    out.extend(hits(&appearance.rows, &[Action::BeginWallpaperAppearance]));
++    y = widgets::section(&mut c, t, f, appearance.bottom, "USB");
+     let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
+     out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
+     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
+@@ -3143,6 +3156,15 @@
+ pub fn files(cx: &Ctx) -> Frame {
+     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+     let (root, none) = (l.pick(texts::files::ROOT), l.pick(texts::files::NONE));
++    if s.choosing_wallpaper_directory {
++        let buttons = [
++            (l.among("取消选择", "取消選擇", "Cancel"), DockButton::Plain),
++            (l.among("使用当前目录", "使用目前目錄", "Use this directory"), DockButton::Accent),
++        ];
++        let (canvas, rects) = widgets::dock_bar(t, f, files::page(t), None, &buttons);
++        let dock = Some(Dock { canvas, hits: hits(&rects, &[Action::CancelWallpaperDirectory, Action::UseWallpaperDirectory]) });
++        return Frame { dock, ..listing(cx, &s.files, root, None, none, Action::OpenEntry, l.among("选择壁纸目录", "選擇桌布目錄", "Choose wallpaper directory").into()) };
++    }
+     // With its entries ticked, the folder counts them in its title, its
+     // round button ticks them all, and the bar held at the bottom copies,
+     // moves or deletes those ticked, faint while none is.
+@@ -4226,6 +4248,96 @@
+     Frame::new(t, fit(c, t, y), out, l.among("模块详情", "模組詳情", "Module"), top)
+ }
+ 
++pub fn wallpaper_appearance(cx: &Ctx) -> Frame {
++    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
++    let mut c = long_page(cx);
++    let top = t.m.content_top;
++    let prefs = s.appearance_edit.as_ref().map_or(&s.appearance, |edit| &edit.draft);
++    let facts = vec![
++        (l.among("图片目录", "圖片目錄", "Image directory"), prefs.directory.clone()),
++        (l.among("背景遮罩", "背景遮罩", "Background overlay"), format!("{}%", prefs.overlay)),
++        (l.among("卡片不透明度", "卡片不透明度", "Card opacity"), format!("{}%", prefs.card_opacity)),
++        (l.among("模糊强度", "模糊強度", "Blur radius"), prefs.blur.to_string()),
++    ];
++    let mut y = widgets::info_card(&mut c, t, f, top, &facts);
++    let mut out = Vec::new();
++    for (title, which, level) in [
++        (l.among("背景遮罩", "背景遮罩", "Background overlay"), Slider::WallpaperOverlay, prefs.overlay as f32 / 100.0),
++        (l.among("卡片不透明度", "卡片不透明度", "Card opacity"), Slider::WallpaperCard, prefs.card_opacity as f32 / 100.0),
++        (l.among("模糊强度", "模糊強度", "Blur radius"), Slider::WallpaperBlur, prefs.blur as f32 / 24.0),
++    ] {
++        let slider = widgets::slider_card(&mut c, t, f, y + t.m.card_gap, Caption::Sun, title, level, None);
++        out.push(Hit { rect: slider.track, action: Action::Slider(which) });
++        y = slider.bottom;
++    }
++    let controls = widgets::list(&mut c, t, f, y, &[
++        Row::new(l.among("恢复默认壁纸", "恢復預設桌布", "Restore default wallpaper")),
++        Row::new(l.among("自定义图片目录", "自訂圖片目錄", "Choose image directory")),
++        Row::new(l.among("浏览图片目录", "瀏覽圖片目錄", "Browse image directory")),
++        Row::new(l.among("恢复默认参数", "恢復預設參數", "Reset parameters")),
++        Row::new(l.among("保存", "儲存", "Save")),
++        Row::new(l.among("取消", "取消", "Cancel")),
++    ]);
++    out.extend(hits(&controls.rows, &[Action::ClearImageWallpaper, Action::ChooseWallpaperDirectory, Action::BrowseWallpaperImages, Action::ResetWallpaperAppearance, Action::SaveWallpaperAppearance, Action::CancelWallpaperAppearance]));
++    Frame::new(t, fit(c, t, controls.bottom), out, l.among("图片壁纸与外观", "圖片桌布與外觀", "Wallpaper and appearance"), top)
++}
++
++pub fn wallpaper_gallery(cx: &Ctx) -> Frame {
++    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
++    let mut c = long_page(cx);
++    let top = t.m.content_top;
++    let mut y = top;
++    let mut out = Vec::new();
++    match &s.wallpaper_gallery {
++        Err(why) => y = widgets::paragraph(&mut c, t, f, y, why),
++        Ok(g) => {
++            y = widgets::footnote(&mut c, t, f, y, &g.directory.to_string_lossy());
++            if g.images.is_empty() {
++                y = widgets::paragraph(&mut c, t, f, y, l.among("目录中没有 PNG/JPEG 图片", "沒有圖片", "No PNG/JPEG images in this directory"));
++            }
++            for (offset, path) in g.page(s.wallpaper_page, 24).iter().enumerate() {
++                let name = path.file_name().unwrap_or_default().to_string_lossy();
++                let rows = widgets::list(&mut c, t, f, y, &[Row::new(&name)]);
++                out.extend(hits(&rows.rows, &[Action::PreviewWallpaperImage(s.wallpaper_page * 24 + offset)]));
++                y = rows.bottom;
++            }
++            let controls = widgets::list(&mut c, t, f, y, &[
++                Row::new(l.among("上一页", "上一頁", "Previous page")),
++                Row::new(l.among("下一页", "下一頁", "Next page")),
++            ]);
++            out.extend(hits(&controls.rows, &[Action::WallpaperPage(false), Action::WallpaperPage(true)]));
++            y = controls.bottom;
++        }
++    }
++    Frame::new(t, fit(c, t, y), out, l.among("图片列表", "圖片列表", "Wallpaper images"), top)
++}
++
++pub fn wallpaper_image_preview(cx: &Ctx) -> Frame {
++    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
++    let mut c = long_page(cx);
++    let top = t.m.content_top;
++    let mut bottom = top;
++    if let Some(image) = &s.wallpaper_preview {
++        let height = t.m.h / 2;
++        image.paint_preview(&mut c, top as u32, height);
++        bottom += height as f32;
++    } else {
++        let message = s.wallpaper_preview_error.as_deref().unwrap_or("正在读取图片 / Reading image");
++        bottom = widgets::paragraph(&mut c, t, f, bottom, message);
++    }
++    let mut actions = Vec::new();
++    let mut rows = Vec::new();
++    if s.wallpaper_preview.is_some() {
++        rows.push(Row::new(l.among("应用为壁纸", "套用為桌布", "Apply wallpaper")));
++        actions.push(Action::ApplyWallpaperPreview);
++    }
++    rows.push(Row::new(l.among("返回图片列表", "返回圖片清單", "Back to images")));
++    actions.push(Action::Back);
++    let back = widgets::list(&mut c, t, f, bottom + t.m.card_gap, &rows);
++    let out = hits(&back.rows, &actions);
++    Frame::new(t, fit(c, t, back.bottom), out, l.among("图片预览", "圖片預覽", "Image preview"), top)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+--- a/crates/skyward-ui/src/settings.rs
++++ b/crates/skyward-ui/src/settings.rs
+@@ -29,6 +29,7 @@
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Settings {
++    pub appearance: crate::appearance::Appearance,
+     /// The language chosen on the language page, as a locale; none while
+     /// the pages speak the one the system names.
+     #[serde(skip_serializing_if = "Option::is_none")]
+@@ -133,6 +134,7 @@
+     /// The settings `state` holds.
+     pub fn of(state: &State) -> Settings {
+         Settings {
++            appearance: state.appearance.clone(),
+             language: state.language_chosen.then(|| state.lang.tag().to_string()),
+             spoken: Some(state.lang.tag().to_string()),
+             dark: state.dark,
+@@ -187,6 +189,7 @@
+     /// a slider's place between its ends, a time, a time zone, a part or a
+     /// place they offer. Any other stays as it is.
+     pub fn apply(&self, state: &mut State) {
++        state.appearance = self.appearance.clone().normalized();
+         if let Some(lang) = self.chosen() {
+             state.lang = lang;
+             state.language_chosen = true;
+--- /dev/null
++++ b/crates/skyward-ui/src/wallpaper.rs
+@@ -0,0 +1,455 @@
++use crate::{Canvas, Rgba};
++use anyhow::{Context, Result, bail, ensure};
++use jpeg_decoder::PixelFormat;
++use std::io::{Cursor, Write};
++use std::path::{Component, Path};
++use std::sync::Arc;
++
++pub const SOURCE: &str = "/sdcard/Skyward/wallpaper";
++pub const MAX_FILE: usize = 24 * 1024 * 1024;
++const MAX_PIXELS: u64 = 20_000_000;
++const MAX_EDGE: u32 = 8192;
++const MAX_SAVED_WIDTH: u32 = 720;
++const MAX_SAVED_HEIGHT: u32 = 1600;
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct Wallpaper {
++    width: u32,
++    height: u32,
++    pixels: Arc<[u8]>,
++}
++
++pub(crate) struct Backdrop {
++    source: Wallpaper,
++    size: (u32, u32),
++    tint: (Rgba, bool),
++    pixels: Vec<u8>,
++}
++
++pub fn image_name(name: &str) -> bool {
++    name.len() <= 255 && !name.chars().any(char::is_control)
++        && matches!(Path::new(name).components().next(), Some(Component::Normal(part)) if part == name)
++        && Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
++            ["jpg", "jpeg", "png"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
++        })
++}
++
++fn check_size(width: u32, height: u32) -> Result<()> {
++    ensure!(width > 0 && height > 0 && width <= MAX_EDGE && height <= MAX_EDGE
++        && u64::from(width) * u64::from(height) <= MAX_PIXELS, "unsupported wallpaper dimensions {width}×{height}");
++    Ok(())
++}
++
++impl Wallpaper {
++    /// Two separable box passes, bounded by the saved wallpaper resolution.
++    pub fn blurred(&self, radius: u8) -> Self {
++        let radius = usize::from(radius.min(24));
++        if radius == 0 { return self.clone(); }
++        let (w, h) = (self.width as usize, self.height as usize);
++        let mut input = self.pixels.to_vec();
++        // Blur premultiplied colours so invisible RGB cannot bleed into edges.
++        for pixel in input.as_chunks_mut::<4>().0 {
++            let alpha = u32::from(pixel[3]);
++            for channel in &mut pixel[..3] {
++                *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
++            }
++        }
++        let mut output = vec![0; input.len()];
++        for horizontal in [true, false] {
++            let (lines, length) = if horizontal { (h, w) } else { (w, h) };
++            for line in 0..lines {
++                let at = |position: usize| if horizontal { (line * w + position) * 4 } else { (position * w + line) * 4 };
++                let mut sums = [0u32; 4];
++                let mut left = 0;
++                let mut right = 0;
++                for position in 0..length {
++                    let end = position.saturating_add(radius).saturating_add(1).min(length);
++                    while right < end {
++                        for c in 0..4 { sums[c] += u32::from(input[at(right) + c]); }
++                        right += 1;
++                    }
++                    let start = position.saturating_sub(radius);
++                    while left < start {
++                        for c in 0..4 { sums[c] -= u32::from(input[at(left) + c]); }
++                        left += 1;
++                    }
++                    let count = (right - left) as u32;
++                    for c in 0..4 { output[at(position) + c] = ((sums[c] + count / 2) / count) as u8; }
++                }
++            }
++            std::mem::swap(&mut input, &mut output);
++        }
++        for pixel in input.as_chunks_mut::<4>().0 {
++            let alpha = u32::from(pixel[3]);
++            for channel in &mut pixel[..3] {
++                *channel = (u32::from(*channel) * 255 + alpha / 2)
++                    .checked_div(alpha).unwrap_or(0).min(255) as u8;
++            }
++        }
++        Self { width: self.width, height: self.height, pixels: input.into() }
++    }
++
++
++    /// Draw a bounded preview without changing the theme or the selected wallpaper.
++    pub fn paint_preview(&self, canvas: &mut Canvas, top: u32, height: u32) {
++        if height == 0 || canvas.w == 0 { return; }
++        let held = canvas.held();
++        let (xs, ys) = cover(self.width, self.height, canvas.w, height);
++        for y in top.max(held.start)..top.saturating_add(height).min(held.end) {
++            let sy = ys[(y - top) as usize];
++            canvas.paint_row(y, |x| {
++                let at = (sy * self.width as usize + xs[x]) * 4;
++                let alpha = u32::from(self.pixels[at + 3]);
++                let channel = |value: u8| ((u32::from(value) * alpha + 127) / 255) as u8;
++                Rgba::rgb(channel(self.pixels[at]), channel(self.pixels[at+1]), channel(self.pixels[at+2]))
++            });
++        }
++    }
++    /// Paint wallpaper before cards and foreground; scrolling repeats screen coordinates.
++    pub fn paint_page(&self, canvas: &mut Canvas, background: Rgba, overlay: u8, screen_height: u32) {
++        let width = canvas.w;
++        if width == 0 || screen_height == 0 { return; }
++        let (xs, ys) = cover(self.width, self.height, width, screen_height);
++        let held = canvas.held();
++        let alpha = u32::from(overlay.min(100)) * 255 / 100;
++        for y in held {
++            let sy = ys[(y % screen_height) as usize];
++            canvas.paint_row(y, |x| {
++                let at = (sy * self.width as usize + xs[x]) * 4;
++                let visible = u32::from(self.pixels[at + 3]) * (255 - alpha) / 255;
++                let mix = |value: u8, tint: u8| ((u32::from(value) * visible + u32::from(tint) * (255 - visible) + 127) / 255) as u8;
++                Rgba::rgb(mix(self.pixels[at], background.r), mix(self.pixels[at+1], background.g), mix(self.pixels[at+2], background.b))
++            });
++        }
++    }
++
++    pub fn paint_background(&self, canvas: &mut Canvas, background: Rgba, dark: bool) {
++        let mut backdrop = None;
++        let back = Backdrop::get(&mut backdrop, self, canvas, background, dark);
++        let expected = [background.r, background.g, background.b, background.a];
++        for (pixel, image) in canvas.data.as_chunks_mut::<4>().0.iter_mut().zip(back.pixels.as_chunks::<4>().0) {
++            if *pixel == expected { pixel.copy_from_slice(image); }
++        }
++    }
++
++    pub fn decode(bytes: &[u8], screen: (u32, u32)) -> Result<Self> {
++        ensure!(bytes.len() <= MAX_FILE, "wallpaper file is too large");
++        ensure!(screen.0 > 0 && screen.1 > 0, "invalid screen size");
++        let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
++            let mut decoder = png::Decoder::new(Cursor::new(bytes));
++            decoder.set_transformations(png::Transformations::normalize_to_color8());
++            decoder.set_limits(png::Limits { bytes: 16 * 1024 * 1024 });
++            let mut reader = decoder.read_info().context("read PNG header")?;
++            let (width, height) = reader.info().size();
++            check_size(width, height)?;
++            let mut pixels = vec![0; reader.output_buffer_size()];
++            let frame = reader.next_frame(&mut pixels).context("decode PNG")?;
++            let channels = match frame.color_type {
++                png::ColorType::Grayscale => 1,
++                png::ColorType::GrayscaleAlpha => 2,
++                png::ColorType::Rgb => 3,
++                png::ColorType::Rgba => 4,
++                png::ColorType::Indexed => bail!("PNG palette was not expanded"),
++            };
++            (frame.width, frame.height, pixels, channels, false)
++        } else if bytes.starts_with(b"\xff\xd8") {
++            let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
++            decoder.set_max_decoding_buffer_size(MAX_PIXELS as usize * 4);
++            decoder.read_info().context("read JPEG header")?;
++            let info = decoder.info().context("missing JPEG dimensions")?;
++            check_size(info.width.into(), info.height.into())?;
++            let (width, height) = decoder.scale(screen.0.min(MAX_SAVED_WIDTH) as u16, screen.1.min(MAX_SAVED_HEIGHT) as u16)?;
++            let pixels = decoder.decode().context("decode JPEG")?;
++            match info.pixel_format {
++                PixelFormat::L8 => (width.into(), height.into(), pixels, 1, false),
++                PixelFormat::RGB24 => (width.into(), height.into(), pixels, 3, false),
++                PixelFormat::CMYK32 => (width.into(), height.into(), pixels, 4, true),
++                PixelFormat::L16 => bail!("16-bit JPEG wallpapers are not supported"),
++            }
++        } else {
++            bail!("not a JPEG or PNG image");
++        };
++
++        let (source_width, source_height, bytes, channels, cmyk) = image;
++        ensure!(bytes.len() >= source_width as usize * source_height as usize * channels, "incomplete wallpaper pixels");
++        let scale = (MAX_SAVED_WIDTH as f64 / screen.0 as f64)
++            .min(MAX_SAVED_HEIGHT as f64 / screen.1 as f64).min(1.0);
++        let (width, height) = ((screen.0 as f64 * scale).round().max(1.0) as u32,
++            (screen.1 as f64 * scale).round().max(1.0) as u32);
++        let (xs, ys) = cover(source_width, source_height, width, height);
++        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
++        for y in ys {
++            for &x in &xs {
++                let start = (y * source_width as usize + x) * channels;
++                let sample = &bytes[start..start + channels];
++                let rgba = match sample {
++                    [grey] => [*grey, *grey, *grey, 255],
++                    [grey, alpha] => [*grey, *grey, *grey, *alpha],
++                    [red, green, blue] => [*red, *green, *blue, 255],
++                    [cyan, magenta, yellow, black] if cmyk => {
++                        let rgb = |ink: u8| ((255 - u16::from(ink)) * (255 - u16::from(*black)) / 255) as u8;
++                        [rgb(*cyan), rgb(*magenta), rgb(*yellow), 255]
++                    }
++                    [red, green, blue, alpha] => [*red, *green, *blue, *alpha],
++                    _ => unreachable!(),
++                };
++                pixels.extend_from_slice(&rgba);
++            }
++        }
++        Ok(Self { width, height, pixels: pixels.into() })
++    }
++
++    pub fn write_png(&self, output: impl Write) -> Result<()> {
++        let mut encoder = png::Encoder::new(output, self.width, self.height);
++        encoder.set_color(png::ColorType::Rgba);
++        encoder.set_depth(png::BitDepth::Eight);
++        encoder.set_compression(png::Compression::Fast);
++        let mut writer = encoder.write_header()?;
++        writer.write_image_data(&self.pixels)?;
++        writer.finish()?;
++        Ok(())
++    }
++
++    pub fn write_saved(&self, name: &str, mut output: impl Write) -> Result<()> {
++        ensure!(image_name(name), "invalid wallpaper name");
++        output.write_all(&[name.len() as u8])?;
++        output.write_all(name.as_bytes())?;
++        self.write_png(output)
++    }
++
++    pub fn read_saved(bytes: &[u8], screen: (u32, u32)) -> Result<(String, Self)> {
++        let length = usize::from(*bytes.first().context("missing wallpaper name")?);
++        let name = std::str::from_utf8(bytes.get(1..=length).context("incomplete wallpaper name")?)?;
++        ensure!(image_name(name), "invalid saved wallpaper name");
++        Ok((name.to_owned(), Self::decode(&bytes[length + 1..], screen)?))
++    }
++}
++
++impl Backdrop {
++    pub(crate) fn get<'cache>(cache: &'cache mut Option<Self>, source: &Wallpaper, canvas: &Canvas, background: Rgba, dark: bool) -> &'cache Self {
++        let size = (canvas.w, canvas.h);
++        let tint = (background.with_alpha(255), dark);
++        if cache.as_ref().is_none_or(|old| old.size != size || old.tint != tint || !Arc::ptr_eq(&old.source.pixels, &source.pixels)) {
++            let mut pixels = cache.take().map_or_else(Vec::new, |old| old.pixels);
++            Self::prepare(&mut pixels, source, size, tint);
++            *cache = Some(Self { source: source.clone(), size, tint, pixels });
++        }
++        cache.as_ref().expect("the wallpaper backdrop is prepared")
++    }
++
++    fn prepare(pixels: &mut Vec<u8>, source: &Wallpaper, size: (u32, u32), (background, dark): (Rgba, bool)) {
++        let (xs, ys) = cover(source.width, source.height, size.0, size.1);
++        let base = [background.r, background.g, background.b, 255];
++        let strength = if dark { 115 } else { 100 };
++        let stride = size.0 as usize * 4;
++        pixels.resize(stride * size.1 as usize, 0);
++        let mut previous = None;
++        for (row, source_y) in ys.into_iter().enumerate() {
++            let start = row * stride;
++            if previous == Some(source_y) {
++                pixels.copy_within(start - stride..start, start);
++                continue;
++            }
++            previous = Some(source_y);
++            let samples = &source.pixels.as_chunks::<4>().0[source_y * source.width as usize..];
++            let row = pixels[start..start + stride].as_chunks_mut::<4>().0;
++            for (pixel, &source_x) in row.iter_mut().zip(&xs) {
++                let image = samples[source_x];
++                let alpha = (u32::from(image[3]) * strength + 127) / 255;
++                *pixel = flatten(image, base, alpha);
++            }
++        }
++    }
++
++    #[cfg(test)]
++    pub(crate) fn paint(&self, canvas: &mut Canvas) {
++        self.paint_rows(canvas, 0..canvas.h);
++    }
++
++    #[cfg(test)]
++    pub(crate) fn paint_rows(&self, canvas: &mut Canvas, rows: std::ops::Range<u32>) {
++        debug_assert!(canvas.whole() && self.size == (canvas.w, canvas.h));
++        let stride = canvas.w as usize * 4;
++        let range = rows.start.min(canvas.h) as usize * stride..rows.end.min(canvas.h) as usize * stride;
++        if range.is_empty() {
++            return;
++        }
++        let panel = canvas.data[range.clone()].as_chunks_mut::<4>().0;
++        let backdrop = self.pixels[range].as_chunks::<4>().0;
++        for (pixel, &back) in panel.iter_mut().zip(backdrop) {
++            match pixel[3] {
++                0 => *pixel = back,
++                255 => (),
++                alpha => *pixel = flatten(*pixel, back, alpha.into()),
++            }
++        }
++    }
++}
++
++#[inline]
++fn flatten(surface: [u8; 4], backdrop: [u8; 4], alpha: u32) -> [u8; 4] {
++    const LANES: u32 = 0x00ff_00ff;
++    let surface = u32::from_le_bytes(surface);
++    let backdrop = u32::from_le_bytes(backdrop);
++    let mix = |front, back| {
++        let sum: u32 = front * alpha + back * (255 - alpha) + 0x0080_0080;
++        ((sum + ((sum >> 8) & LANES)) >> 8) & LANES
++    };
++    let red_blue = mix(surface & LANES, backdrop & LANES);
++    let green = mix((surface >> 8) & 0xff, (backdrop >> 8) & 0xff) & 0xff;
++    (red_blue | (green << 8) | 0xff00_0000).to_le_bytes()
++}
++
++fn cover(width: u32, height: u32, into_width: u32, into_height: u32) -> (Vec<usize>, Vec<usize>) {
++    let scale = (into_width as f64 / width as f64).max(into_height as f64 / height as f64);
++    let axis = |input: u32, output: u32| {
++        let start = (input as f64 - output as f64 / scale) * 0.5;
++        (0..output).map(|at| ((start + (at as f64 + 0.5) / scale) as usize).min(input as usize - 1)).collect()
++    };
++    (axis(width, into_width), axis(height, into_height))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn preview_uses_center_crop_instead_of_stretching() {
++        let source = Wallpaper { width: 4, height: 1,
++            pixels: Arc::from([255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255]) };
++        let mut canvas = Canvas::new(2, 2);
++        source.paint_preview(&mut canvas, 0, 2);
++        assert_eq!(&canvas.data[..8], &[0,255,0,255,0,0,255,255]);
++        assert_eq!(&canvas.data[8..16], &canvas.data[..8]);
++    }
++    #[test]
++    fn transparent_pixels_blend_to_the_theme_instead_of_black_halos() {
++        let source = Wallpaper { width: 2, height: 1, pixels: Arc::from([255,0,0,255, 0,0,255,0]) };
++        let mut canvas = Canvas::new(2, 1);
++        let background = Rgba::rgb(200, 210, 220);
++        source.paint_page(&mut canvas, background, 0, 1);
++        assert_eq!(&canvas.data[4..8], &[200, 210, 220, 255]);
++        assert_eq!(&canvas.data[..4], &[255, 0, 0, 255]);
++    }
++    #[test]
++    fn invisible_blue_does_not_bleed_into_blurred_red() {
++        let source = Wallpaper { width: 2, height: 1,
++            pixels: Arc::from([255,0,0,255, 0,0,255,0]) };
++        let blurred = source.blurred(1);
++        for pixel in blurred.pixels.as_chunks::<4>().0 {
++            assert_eq!(&pixel[..3], &[255, 0, 0]);
++            assert!(pixel[3] > 0 && pixel[3] < 255);
++        }
++    }
++    #[test]
++    fn blur_zero_and_constant_image_preserve_pixels() {
++        let source = Wallpaper { width: 3, height: 2, pixels: Arc::from([40, 80, 120, 255].repeat(6)) };
++        assert_eq!(source.blurred(0), source);
++        assert_eq!(source.blurred(24), source);
++    }
++    #[test]
++    fn blur_spreads_a_bright_pixel_without_changing_size() {
++        let source = Wallpaper { width: 3, height: 1, pixels: Arc::from([0,0,0,255,255,255,255,255,0,0,0,255]) };
++        let blurred = source.blurred(1);
++        assert_eq!((blurred.width, blurred.height), (3, 1));
++        assert!(blurred.pixels[0] > 0);
++        assert!(blurred.pixels[4] < 255);
++        assert_eq!(source.pixels[0], 0);
++    }
++
++    #[test]
++    fn source_accepts_only_image_basenames() {
++        assert!(image_name("山水.JpEg"));
++        assert!(image_name("paper.png"));
++        for bad in ["../paper.png", "/paper.png", "dir/paper.jpg", "paper.webp", "paper\n.png"] {
++            assert!(!image_name(bad), "{bad:?}");
++        }
++    }
++
++    #[test]
++    fn png_round_trip_keeps_alpha_and_theme_masks_leave_foreground_intact() {
++        let original = Wallpaper { width: 2, height: 1, pixels: Arc::from([220, 0, 0, 255, 220, 0, 0, 0]) };
++        let mut png = Vec::new();
++        original.write_png(&mut png).unwrap();
++        let wallpaper = Wallpaper::decode(&png, (4, 2)).unwrap();
++        assert!(Wallpaper::decode(&png[..12], (4, 2)).is_err());
++        for (background, dark) in [(Rgba::rgb(243, 243, 243), false), (Rgba::rgb(0, 0, 0), true)] {
++            let mut canvas = Canvas::new(4, 2);
++            canvas.clear(background.with_alpha(0));
++            let foreground = Rgba::rgb(13, 151, 61);
++            canvas.fill_rect(1.0, 0.0, 1.0, 1.0, foreground);
++            let previous = canvas.data.clone();
++            Backdrop::get(&mut None, &wallpaper, &canvas, background, dark).paint(&mut canvas);
++            assert_ne!(canvas.data[..4], previous[..4]);
++            assert_eq!(canvas.data[4..8], previous[4..8]);
++            assert_eq!(canvas.data[8..16], [background.r, background.g, background.b, 255].repeat(2));
++        }
++    }
++
++    #[test]
++    fn background_replacement_keeps_opaque_cards() {
++        let wallpaper = Wallpaper { width: 2, height: 1, pixels: Arc::from([200, 140, 220, 255].repeat(2)) };
++        let bg = Rgba::rgb(243, 243, 243);
++        let card = Rgba::rgb(255, 255, 255);
++        let mut canvas = Canvas::filled(2, 1, bg);
++        canvas.fill_rect(1.0, 0.0, 1.0, 1.0, card);
++        wallpaper.paint_background(&mut canvas, bg, false);
++        assert_ne!(&canvas.data[..4], &[bg.r, bg.g, bg.b, bg.a]);
++        assert_eq!(&canvas.data[4..8], &[card.r, card.g, card.b, card.a]);
++    }
++
++    #[test]
++    fn cached_backdrop_matches_the_per_frame_composite() {
++        let source = Wallpaper {
++            width: 3,
++            height: 5,
++            pixels: (0..60).map(|index| (index * 41 + 3) as u8).collect(),
++        };
++        let alternate = Wallpaper { pixels: Arc::from([80; 60]), ..source.clone() };
++        let mut cache = None;
++        for (paper, dark, background, height) in [
++            (&source, false, Rgba::rgb(243, 243, 243), 17),
++            (&source, false, Rgba::rgb(243, 243, 243), 17),
++            (&source, false, Rgba::rgb(255, 255, 255), 17),
++            (&source, true, Rgba::rgb(0, 0, 0), 17),
++            (&alternate, true, Rgba::rgb(0, 0, 0), 17),
++            (&alternate, true, Rgba::rgb(0, 0, 0), 21),
++        ] {
++            let width = 23;
++            let mut canvas = Canvas::new(width, height);
++            for (index, pixel) in canvas.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
++                *pixel = [12, 231, index as u8, index as u8];
++            }
++            let mut expected = canvas.data.clone();
++            let (xs, ys) = cover(paper.width, paper.height, width, height);
++            for y in 2..height as usize - 1 {
++                for (x, &source_x) in xs.iter().enumerate() {
++                    let start = (ys[y] * paper.width as usize + source_x) * 4;
++                    let image = &paper.pixels[start..start + 4];
++                    let pixel = &mut expected[(y * width as usize + x) * 4..][..4];
++                    let alpha = (u32::from(image[3]) * if dark { 115 } else { 100 } + 127) / 255;
++                    let surface_alpha = u32::from(pixel[3]);
++                    for (channel, base) in [background.r, background.g, background.b].into_iter().enumerate() {
++                        let backdrop = (u32::from(base) * (255 - alpha) + u32::from(image[channel]) * alpha + 127) / 255;
++                        pixel[channel] = ((u32::from(pixel[channel]) * surface_alpha + backdrop * (255 - surface_alpha) + 127) / 255) as u8;
++                    }
++                    pixel[3] = 255;
++                }
++            }
++            Backdrop::get(&mut cache, paper, &canvas, background, dark).paint_rows(&mut canvas, 2..height - 1);
++            assert_eq!(canvas.data, expected);
++        }
++    }
++
++    #[test]
++    fn wallpaper_jpeg_import_survives_without_the_source() {
++        let source = include_bytes!("../../../assets/hero.jpg");
++        let screen = (1080, 2340);
++        let wallpaper = Wallpaper::decode(source, screen).unwrap();
++        assert!(wallpaper.width <= MAX_SAVED_WIDTH && wallpaper.height <= MAX_SAVED_HEIGHT);
++        assert!(wallpaper.pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
++        let mut saved = Vec::new();
++        wallpaper.write_saved("山水.JPG", &mut saved).unwrap();
++        assert_eq!(Wallpaper::read_saved(&saved, screen).unwrap(), ("山水.JPG".into(), wallpaper));
++        assert!(Wallpaper::read_saved(&saved[..4], screen).is_err());
++    }
++}
