@@ -3015,7 +3015,7 @@ impl Pages<'_> {
                     || self.systems_worker.as_ref().is_some_and(systems::Worker::busy)
                 {
                     self.app.report("Storage is busy; save wallpaper after the current task finishes", now);
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
                 match crate::wallpaper_store::save(image.as_ref()) {
                     Ok(()) => {
