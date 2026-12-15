@@ -12,7 +12,6 @@ name = "skyward"
 path = "src/main.rs"
 
 [dependencies]
-skyward-app-records = { path = "../skyward-app-records" }
 anyhow = { workspace = true }
 clap = { version = "4.5.51", features = ["derive"] }
 skyward-config = { path = "../skyward-config" }
@@ -37,6 +36,7 @@ zstd = { version = "0.14.3", default-features = false }
 httparse = "1.10.1"
 
 [target.'cfg(target_os = "android")'.dependencies]
+skyward-app-records = { path = "../skyward-app-records" }
 aes-gcm = "0.10.3"
 sha2 = "0.10.9"
 evdev = "0.13.2"
