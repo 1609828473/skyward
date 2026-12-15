@@ -202,13 +202,14 @@ mod tests {
         let plain = info();
         let mut app = App::new(Screen::Home, W, SNUG, PPD);
         let fr = app.frame(&f, &plain);
-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
-        assert!(reboot.y + reboot.h <= SNUG as f32, "without the notice the rows fit the screen");
+        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Settings)).expect("a reboot row").rect;
+        let plain_bottom = reboot.y + reboot.h;
         let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
         let mut app = App::new(Screen::Home, W, SNUG, PPD);
         let fr = app.frame(&f, &i);
-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
-        assert!(reboot.y + reboot.h > SNUG as f32, "the notice pushes the last row below the screen");
+        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Settings)).expect("a reboot row").rect;
+        assert!(reboot.y + reboot.h > plain_bottom, "the notice increases the home page content height");
+        assert!(reboot.y + reboot.h > SNUG as f32, "the last row needs scrolling on this screen");
         assert!(reboot.y + reboot.h <= fr.canvas.h as f32, "the page is drawn down to it");
         app.touch(Touch::Down(0, 700.0, 2800.0), &f, 0);
         app.touch(Touch::Move(0, 700.0, 2000.0), &f, 0);
@@ -217,10 +218,10 @@ mod tests {
         for ms in (0..3000).step_by(8) {
             app.tick(ms);
         }
-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
+        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Settings));
         assert!(y < SNUG as f32, "scrolled up into view");
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Reboot), 3000);
-        assert_eq!(app.screen(), Screen::Reboot);
+        tap_at(&mut app, &f, &i, Action::Open(Screen::Settings), 3000);
+        assert_eq!(app.screen(), Screen::Settings);
     }
 
     /// A screen too short for the home page's rows, which scrolls well past

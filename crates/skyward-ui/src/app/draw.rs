@@ -204,6 +204,30 @@ impl App {
     /// while a cable has just gone in, both as dark as the content stands
     /// as the panel goes off or comes up.
     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
+        if self.screen() == Screen::ControlCenter && !self.split_active() {
+            let t = self.theme();
+            if self.control_background.as_ref().is_none_or(|image| image.w != out.w || image.h != out.h) {
+                self.control_background = Some(out.clone());
+            }
+            let frame = self.frame(f, info);
+            let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(t.m.content_top, f32::max) + t.m.dp(16.0);
+            let layer = frame.canvas.clone();
+            out.put(self.control_background.as_ref().expect("background prepared"), 0);
+            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha(90));
+            let panel_top = t.m.content_top - t.m.dp(24.0);
+            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - panel_top, t.m.dp(28.0), t.pal.bg);
+            out.overlay_rows(&layer, 0, layer.h as i32, 0);
+            widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
+            if self.toast.as_ref().is_some_and(|message| now >= message.1) {
+                self.toast = None;
+            }
+            if let Some((text, _)) = &self.toast {
+                widgets::toast(out, &t, f, text, None);
+            }
+            out.dim(self.curtain.level(now));
+            return;
+        }
+        self.control_background = None;
         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
         if charge < 1.0 {
             self.compose_page(out, f, info, clock, now);

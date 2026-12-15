@@ -9,6 +9,11 @@ const WAIT_OR_STOP: Text = texts::toast::back::WAIT_OR_STOP;
 impl App {
     /// Open `screen` over the page shown, sliding in over it.
     pub(super) fn open(&mut self, screen: Screen) {
+        // A second opening must capture the newly shown page, never an old
+        // control-centre background left by a navigation action.
+        if screen == Screen::ControlCenter || self.screen() == Screen::ControlCenter {
+            self.control_background = None;
+        }
         if self.split_active() {
             self.split.as_mut().expect("split active").key_pane = Pane::Detail;
         }
@@ -363,6 +368,7 @@ impl App {
     /// how it learns which control a user's screen lock is answered with.
     pub(super) fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
         match s {
+            Screen::Applications => vec![Effect::ReadApplications],
             Screen::RootModules => vec![Effect::ReadRootModules],
             Screen::Mount => vec![Effect::ReadMounts],
             Screen::Filesystems => vec![Effect::ReadFilesystems],
@@ -535,10 +541,13 @@ mod tests {
     #[test]
     fn every_unfinished_entry_now_opens_its_page() {
         let (f, i) = (fonts(), DeviceInfo { slot: Some(Slot::B), ..info() });
-        let routes: [(Screen, Screen); 13] = [
+        let routes: [(Screen, Screen); 16] = [
             (Screen::Home, Screen::Search),
-            (Screen::Home, Screen::Backup),
-            (Screen::Home, Screen::Restore),
+            (Screen::Home, Screen::BackupCenter),
+            (Screen::BackupCenter, Screen::Backup),
+            (Screen::BackupCenter, Screen::Restore),
+            (Screen::Home, Screen::ManagementCenter),
+            (Screen::ManagementCenter, Screen::Applications),
             (Screen::Home, Screen::Advanced),
             (Screen::Advanced, Screen::Files),
             (Screen::Advanced, Screen::Terminal),

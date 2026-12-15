@@ -118,6 +118,10 @@ pub struct State {
     pub reflash: Option<Reflash>,
     /// The mount page's partitions, as the runtime last read them, or why
     /// it could not.
+    pub applications: Result<Vec<skyward_app_records::Package>, String>,
+    pub applications_page: usize,
+    pub applications_filter: u8,
+    pub application_selected: usize,
     pub mounts: Result<Vec<MountRow>, String>,
     pub mount_failure: Option<MountFailure>,
     /// Which of [`BACKUP_PARTS`] a backup takes.
@@ -335,6 +339,10 @@ impl Default for State {
             wallpaper_preview_error: None,
             choosing_wallpaper_directory: false,
             appearance_edit: None,
+            applications: Ok(Vec::new()),
+            applications_page: 0,
+            applications_filter: 0,
+            application_selected: 0,
             mounts: Ok(Vec::new()),
             mount_failure: None,
             backup: [true, true, false, false, true],

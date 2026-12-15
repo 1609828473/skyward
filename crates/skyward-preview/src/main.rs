@@ -209,6 +209,31 @@ fn main() -> Result<()> {
     }
 
     let info = nezha(&cfg);
+    if args.iter().any(|arg| arg == "--home06") {
+        let cfg = DeviceConfig::load(root.join("devices/dada.toml"))?;
+        let (w,h) = (cfg.display.width,cfg.display.height);
+        let ppd=cfg.display.density as f32/160.0;
+        let mut info=info.clone();
+        info.model=cfg.device.model.clone();
+        info.codename=cfg.device.codename.clone();
+        info.os_version=cfg.stock.as_ref().map(|stock|stock.version.clone());
+        for dark in [false,true] {
+            let mut app=App::new(Screen::Home,w,h,ppd);
+            app.state.lang=lang;
+            app.state.dark=dark;
+            app.state.data=Data::Open;
+            let mut canvas=Canvas::new(w,h);
+            app.compose(&mut canvas,&fonts,&info,"12:00",1000);
+            let mode=if dark { "dark" } else { "light" };
+            write_png(&out.join(format!("06-home-{mode}.png")),&canvas)?;
+            app.touch(skyward_ui::app::Touch::Down(0,w as f32/2.0,ppd*12.0),&fonts,2000);
+            app.touch(skyward_ui::app::Touch::Move(0,w as f32/2.0,ppd*80.0),&fonts,2100);
+            app.touch(skyward_ui::app::Touch::Up(0),&fonts,2200);
+            app.compose(&mut canvas,&fonts,&info,"12:00",3000);
+            write_png(&out.join(format!("06-control-{mode}.png")),&canvas)?;
+        }
+        return Ok(());
+    }
     let pending = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info.clone() };
     let pattern = Data::Locked { user: 0, keys: Keys::Pattern, checking: false };
     // Whole pages, the way a long screenshot shows them. The About page's

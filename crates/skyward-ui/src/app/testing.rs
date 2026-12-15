@@ -77,8 +77,19 @@ pub(super) fn tap(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action) -> V
 }
 
 pub(super) fn tap_at(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action, now: u64) -> Vec<Effect> {
+    // Backup and restore now share an explicit home landing page. Exercise
+    // both actual taps rather than bypassing the UI with a direct action.
+    let mut route_effects = Vec::new();
+    if app.screen() == Screen::Home
+        && matches!(action, Action::Open(Screen::Backup | Screen::Restore))
+        && app.frame(f, i).hits.iter().any(|h| h.action == Action::Open(Screen::BackupCenter))
+    {
+        route_effects.extend(tap_at(app, f, i, Action::Open(Screen::BackupCenter), now));
+        app.end_turn();
+    }
     let (x, y) = spot(app, f, i, action);
-    let mut fx = app.touch(Touch::Down(0, x, y), f, now);
+    let mut fx = route_effects;
+    fx.extend(app.touch(Touch::Down(0, x, y), f, now));
     fx.extend(app.touch(Touch::Up(0), f, now));
     fx
 }

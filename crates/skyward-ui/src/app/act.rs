@@ -7,6 +7,34 @@ impl App {
     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
+            Action::ControlWlan => {
+                if self.state.wlan.is_some() {
+                    return self.act(Action::Toggle(Switch::Wlan), now);
+                }
+                self.say(l.among("此设备未配置 Wi-Fi", "此裝置未設定 Wi-Fi", "Wi-Fi is not configured"), now);
+            }
+            Action::ControlSleep => {
+                if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+                    self.end_turn();
+                    self.backdrop = None;
+                    self.morph = None;
+                    self.stack.pop();
+                    self.settle_page();
+                }
+                self.sleep(now);
+            }
+            Action::ControlScreenshot => {
+                if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+                    self.end_turn();
+                    self.backdrop = None;
+                    self.morph = None;
+                    self.stack.pop();
+                    self.settle_page();
+                    self.refresh();
+                }
+                return vec![Effect::ControlScreenshot { storage: self.state.place_open(Place::Storage) }];
+            }
+
             Action::ChooseWallpaperDirectory => {
                 self.state.choosing_wallpaper_directory = true;
                 self.state.ticked = None;
@@ -101,6 +129,37 @@ impl App {
                 if let Some(m) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module))
                     && m.problem.is_none() && !m.pending_update && !m.pending_removal
                 { return vec![Effect::SetRootModule { expected: m.clone(), enabled: m.disabled }]; }
+            }
+            Action::OpenApplicationDirectory => {
+                if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) {
+                    let path = std::path::Path::new(&package.code_path);
+                    if path.is_absolute() && path.components().all(|part| !matches!(part, std::path::Component::ParentDir)) {
+                        let folder = if path.extension().is_some_and(|ext| ext == "apk") { path.parent().unwrap_or(path) } else { path };
+                        let folder = folder.to_string_lossy().into_owned();
+                        self.state.files = Folder::new(&folder);
+                        self.state.file = None;
+                        self.state.ticked = None;
+                        self.state.clip = None;
+                        self.open(Screen::Files);
+                        return vec![Effect::ReadDir(folder)];
+                    }
+                }
+            }
+            Action::RefreshApplications => return vec![Effect::ReadApplications],
+            Action::ApplicationsFilter(filter) => {
+                self.state.applications_filter = filter.min(3);
+                self.state.applications_page = 0;
+                self.refresh();
+            }
+            Action::ApplicationsPage(next) => {
+                let count = self.state.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| application_matches(p, self.state.applications_filter)).count());
+                let last = count.saturating_sub(1) / 12;
+                self.state.applications_page = if next { (self.state.applications_page + 1).min(last) } else { self.state.applications_page.saturating_sub(1) };
+                self.refresh();
+            }
+            Action::ApplicationInfo(index) => {
+                self.state.application_selected = index;
+                self.open(Screen::ApplicationInfo);
             }
             Action::RefreshRootModules => return vec![Effect::ReadRootModules],
             Action::RootModuleDetail(index) => {

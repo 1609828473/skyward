@@ -2006,6 +2006,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.38.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2480,6 +2489,7 @@ dependencies = [
  "libc",
  "procfs",
  "sha2 0.10.9",
+ "skyward-app-records",
  "skyward-backup",
  "skyward-binder",
  "skyward-block",
@@ -2502,6 +2512,14 @@ dependencies = [
  "ureq",
  "zip 8.6.0",
  "zstd",
+]
+
+[[package]]
+name = "skyward-app-records"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "quick-xml",
 ]
 
 [[package]]
@@ -2805,6 +2823,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
+ "skyward-app-records",
  "skyward-info",
  "skyward-install",
  "skyward-modules",

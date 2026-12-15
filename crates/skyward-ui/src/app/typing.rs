@@ -741,12 +741,12 @@ mod tests {
         assert_eq!(app.screen(), Screen::Home);
 
         // A row held by the first finger opens as that finger lifts.
-        let (x, y) = spot(&mut app, &f, &i, Action::Open(Screen::Backup));
+        let (x, y) = spot(&mut app, &f, &i, Action::Open(Screen::BackupCenter));
         app.touch(Touch::Down(0, x, y), &f, 5000);
         tap_with(&mut app, &f, &i, 1, Action::Open(Screen::Reboot), 5010);
         assert_eq!(app.screen(), Screen::Home);
         app.touch(Touch::Up(0), &f, 5020);
-        assert_eq!(app.screen(), Screen::Backup);
+        assert_eq!(app.screen(), Screen::BackupCenter);
     }
 
     #[test]

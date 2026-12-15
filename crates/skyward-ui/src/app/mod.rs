@@ -92,6 +92,11 @@ pub use wlan::*;
 /// The pages of the recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    ControlCenter,
+    Applications,
+    ApplicationInfo,
+    BackupCenter,
+    ManagementCenter,
     WallpaperAppearance,
     WallpaperGallery,
     WallpaperImagePreview,
@@ -271,6 +276,9 @@ pub enum Confirm {
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    ControlWlan,
+    ControlScreenshot,
+    ControlSleep,
     BeginWallpaperAppearance,
     BrowseWallpaperImages,
     PreviewWallpaperImage(usize),
@@ -283,6 +291,11 @@ pub enum Action {
     SaveWallpaperAppearance,
     CancelWallpaperAppearance,
     ResetWallpaperAppearance,
+    OpenApplicationDirectory,
+    RefreshApplications,
+    ApplicationsPage(bool),
+    ApplicationsFilter(u8),
+    ApplicationInfo(usize),
     RefreshRootModules,
     ToggleRootModule,
     AskRemoveRootModule,
@@ -535,6 +548,7 @@ pub enum Effect {
     ReadWallpaperThumbnails,
     DecodeWallpaperPreview(String),
     StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
+    ReadApplications,
     ReadRootModules,
     RemoveRootModule { expected: skyward_modules::root_manager::Entry },
     SetRootModule { expected: skyward_modules::root_manager::Entry, enabled: bool },
@@ -550,6 +564,8 @@ pub enum Effect {
     /// open, and otherwise held until it is, telling how it went with
     /// [`App::screenshot_saved`].
     Screenshot { storage: bool },
+    /// Recompose the returned page before saving a control-centre screenshot.
+    ControlScreenshot { storage: bool },
     /// Offer internal storage to a computer over USB, or stop.
     FileTransfer(bool),
     /// Give a computer connected over USB a root shell over adb, or stop.
@@ -1357,6 +1373,8 @@ pub struct App {
     /// The finger `drag` follows: the first to come down anywhere but on a
     /// key of the on-screen keyboard, until it lifts. The page follows it
     /// alone; fingers beside it only type.
+    control_background: Option<Canvas>,
+    control_pull: Option<(u32, f32, f32)>,
     finger: Option<u32>,
     /// The fingers on keys of the on-screen keyboard and of the row above
     /// it, each with its own key, in the order they came down.
@@ -1493,6 +1511,8 @@ impl App {
             pattern_wipe: None,
             drag: Drag::Idle,
             field: None,
+            control_background: None,
+            control_pull: None,
             finger: None,
             key_holds: Vec::new(),
             tracker: Tracker::default(),
@@ -1959,4 +1979,16 @@ impl App {
         self.layer = None;
         self.dirty = true;
     }
+}
+impl App {
+    pub fn applications_loaded(&mut self, records: Result<Vec<skyward_app_records::Package>, String>) {
+        self.state.applications = records;
+        self.state.applications_page = 0;
+        self.refresh();
+    }
+}
+
+pub fn application_matches(p: &skyward_app_records::Package, filter: u8) -> bool {
+    use skyward_app_records::Category;
+    match filter { 1 => p.category == Category::User, 2 => p.category == Category::System, 3 => p.category == Category::Unknown, _ => true }
 }

@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+skyward-app-records = { path = "../skyward-app-records" }
 anyhow = { workspace = true }
 ab_glyph = "0.2.32"
 # The stock status bar's outlines are filled as glyphs are.

@@ -75,6 +75,11 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::FactoryReset => reset(cx),
         Screen::RootModules => root_modules(cx),
         Screen::RootModuleDetail => root_module_detail(cx),
+        Screen::ControlCenter => control_center(cx),
+        Screen::Applications => applications(cx),
+        Screen::ApplicationInfo => application_info(cx),
+        Screen::BackupCenter => backup_center(cx),
+        Screen::ManagementCenter => management_center(cx),
         Screen::Mount => mount(cx),
         Screen::Install => install(cx),
         Screen::Choose(place) => choose(cx, place),
@@ -313,6 +318,43 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         out.extend(hits(&first.rows, &opens));
         y = first.bottom + t.m.card_gap;
     }
+    let system;
+    if active.is_none() {
+        let cards = [
+            (l.pick(texts::page::INSTALL), l.among("刷入安装包与镜像", "刷入安裝包與映像", "Packages and images"), GREEN, Icon::Install, Screen::Install),
+            (l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), l.among("保存与还原数据", "儲存與還原資料", "Save and restore"), BLUE, Icon::Backup, Screen::BackupCenter),
+            (l.among("管理中心", "管理中心", "Management"), l.among("模块 · 文件 · 应用", "模組 · 檔案 · 應用", "Modules · Files · Apps"), PURPLE, Icon::Layers, Screen::ManagementCenter),
+            (l.pick(texts::page::REBOOT), l.among("选择启动目标", "選擇啟動目標", "Choose boot target"), ORANGE, Icon::Power, Screen::Reboot),
+        ];
+        let width = (t.m.w as f32 - t.m.margin * 2.0 - t.m.card_gap) / 2.0;
+        let height = t.m.dp(126.0);
+        for (index, (title, note, color, icon, screen)) in cards.into_iter().enumerate() {
+            let x = t.m.margin + (index % 2) as f32 * (width + t.m.card_gap);
+            let top = y + (index / 2) as f32 * (height + t.m.card_gap);
+            c.fill_round_rect(x, top, width, height, t.m.card_radius, t.pal.card);
+            icons::tile(&mut c, t, x + t.m.inner, top + t.m.dp(12.0), color, icon);
+            let room = width - t.m.inner * 2.0;
+            c.text_top(&f.label, title, x + t.m.inner, top + t.m.dp(70.0), t.m.label_px, t.pal.text, Some(room));
+            c.text_top(&f.body, note, x + t.m.inner, top + t.m.dp(99.0), t.m.sub_px, t.pal.subtitle, Some(room));
+            out.push(Hit { rect: Rect::new(x, top, width, height), action: Action::Open(screen) });
+        }
+        y += height * 2.0 + t.m.card_gap * 2.0;
+
+    let utility = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
+        Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
+    ]);
+    out.extend(hits(&utility.rows, &[Action::Open(Screen::Mount), Action::Open(Screen::Decrypt)]));
+    y = utility.bottom + t.m.card_gap;
+    let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings];
+    let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
+    system = widgets::list_active(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
+        Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
+        Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
+    ], system_active);
+    out.extend(hits(&system.rows, &system_screens.map(Action::Open)));
+    } else {
     let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::Decrypt];
     let tools_active = active.and_then(|a| tool_screens.iter().position(|&s| s == a));
     let tools = widgets::list_active(&mut c, t, f, y, &[
@@ -327,13 +369,14 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
     let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings, Screen::Reboot];
     let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
-    let system = widgets::list_active(&mut c, t, f, y, &[
+    system = widgets::list_active(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
         Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
     ], system_active);
     out.extend(hits(&system.rows, &system_screens.map(Action::Open)));
+    }
     // However little it holds, the page scrolls far enough to fold its bar
     // away.
     let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
@@ -4338,6 +4381,129 @@ pub fn wallpaper_image_preview(cx: &Ctx) -> Frame {
     let back = widgets::list(&mut c, t, f, bottom + t.m.card_gap, &rows);
     let out = hits(&back.rows, &actions);
     Frame::new(t, fit(c, t, back.bottom), out, l.among("图片预览", "圖片預覽", "Image preview"), top)
+}
+
+/// Backup and restore share a landing page without changing either workflow.
+pub fn backup_center(cx: &Ctx) -> Frame {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let list = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.pick(texts::page::BACKUP)).icon(BLUE, Icon::Backup),
+        Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
+    ]);
+    let out = hits(&list.rows, &[Action::Open(Screen::Backup), Action::Open(Screen::Restore)]);
+    Frame::new(t, fit(c, t, list.bottom), out, l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), top)
+}
+/// Existing managers stay on their original pages.
+pub fn management_center(cx: &Ctx) -> Frame {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let list = widgets::list(&mut c, t, f, top, &[
+        Row::new(l.among("模块管理", "模組管理", "Modules")).icon(PURPLE, Icon::Layers),
+        Row::new(l.among("文件管理", "檔案管理", "Files")).icon(BLUE, Icon::Folder),
+        Row::new(l.among("应用管理", "應用管理", "Applications")).icon(GREEN, Icon::Layers),
+    ]);
+    let out = hits(&list.rows, &[Action::Open(Screen::RootModules), Action::Open(Screen::Files), Action::Open(Screen::Applications)]);
+    Frame::new(t, fit(c, t, list.bottom), out, l.among("管理中心", "管理中心", "Management"), top)
+}
+
+pub fn applications(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let labels = [l.among("全部", "全部", "All"), l.among("用户", "使用者", "User"), l.among("系统", "系統", "System"), l.among("未知", "未知", "Unknown")];
+    let counts: Vec<String> = (0..4).map(|k| s.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| crate::app::application_matches(p,k)).count()).to_string()).collect();
+    let filter_rows: Vec<Row> = labels.iter().zip(&counts).enumerate().map(|(k,(label,count))| Row::new(label).trail(Trail::Value(count)).subtitle(if k == s.applications_filter as usize { "✓" } else { "" })).collect();
+    let filter = widgets::list(&mut c,t,f,top,&filter_rows);
+    out.extend(hits(&filter.rows,&[0,1,2,3].map(Action::ApplicationsFilter)));
+    let mut y=filter.bottom+t.m.card_gap;
+    match &s.applications {
+        Err(why) => y=widgets::paragraph(&mut c,t,f,y,why),
+        Ok(all) => {
+            let shown: Vec<_> = all.iter().enumerate().filter(|(_,p)| crate::app::application_matches(p,s.applications_filter)).collect();
+            let last=shown.len().saturating_sub(1)/12;
+            let page=s.applications_page.min(last);
+            let slice: Vec<_> = shown.into_iter().skip(page*12).take(12).collect();
+            let rows: Vec<Row> = slice.iter().map(|(_,p)| Row::new(p.label.as_deref().unwrap_or(&p.name)).subtitle(&p.name)).collect();
+            let list=widgets::list(&mut c,t,f,y,&rows);
+            let actions: Vec<Action> = slice.iter().map(|(index,_)| Action::ApplicationInfo(*index)).collect();
+            out.extend(hits(&list.rows,&actions)); y=list.bottom;
+            let number=format!("{} / {}",page+1,last+1);
+            y=widgets::footnote(&mut c,t,f,y,&number);
+        }
+    }
+    let controls=widgets::list(&mut c,t,f,y+t.m.card_gap,&[
+        Row::new(l.among("上一页", "上一頁", "Previous")),
+        Row::new(l.among("下一页", "下一頁", "Next")),
+        Row::new(l.among("刷新", "重新整理", "Refresh")),
+    ]);
+    out.extend(hits(&controls.rows,&[Action::ApplicationsPage(false),Action::ApplicationsPage(true),Action::RefreshApplications]));
+    let bottom=widgets::footnote(&mut c,t,f,controls.bottom,l.among("只读安装记录；未解析到名称时显示包名。", "唯讀安裝記錄；無名稱時顯示套件名。", "Read-only package records; package IDs are used when labels are unavailable."));
+    Frame::new(t,fit(c,t,bottom),out,l.among("应用管理", "應用管理", "Applications"),top)
+}
+pub fn application_info(cx: &Ctx) -> Frame {
+    let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
+    let mut c=long_page(cx);let top=t.m.content_top;let mut y=top;let mut out=Vec::new();
+    if let Some(p)=s.applications.as_ref().ok().and_then(|rows|rows.get(s.application_selected)) {
+        let facts=[("Package",p.name.clone()),("Version",p.version.clone()),("Path",p.code_path.clone())];
+        y=widgets::info_card(&mut c,t,f,y,&facts);
+        let directory=widgets::list(&mut c,t,f,y+t.m.card_gap,&[
+            Row::new(l.among("打开安装目录", "開啟安裝目錄", "Open installation directory")),
+        ]);
+        out.extend(hits(&directory.rows,&[Action::OpenApplicationDirectory]));
+        y=directory.bottom;
+    }
+    Frame::new(t,fit(c,t,y),out,l.among("应用详情", "應用詳情", "Application"),top)
+}
+
+/// The controls of the compact centre; dropdown composition is connected separately.
+pub fn control_center(cx: &Ctx) -> Frame {
+    let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
+    let mut c=page(cx);
+    if cx.band.is_none() { c.clear(t.pal.bg.with_alpha(0)); }
+    let mut out=Vec::new();
+    let top=t.m.content_top;
+    let gap=t.m.dp(8.0);
+    let width=(t.m.w as f32-t.m.margin*2.0-gap*3.0)/4.0;
+    let buttons=[
+        ("Wi-Fi",Icon::Wlan,Action::ControlWlan),
+        (l.among("截图","截圖","Screenshot"),Icon::Phone,Action::ControlScreenshot),
+        (l.among("息屏","關閉螢幕","Screen off"),Icon::Lock,Action::ControlSleep),
+        (l.pick(texts::page::SETTINGS),Icon::Gear,Action::Open(Screen::Settings)),
+    ];
+    for (k,(label,icon,action)) in buttons.into_iter().enumerate() {
+        let x=t.m.margin+k as f32*(width+gap);
+        let h=t.m.dp(98.0);
+        c.fill_round_rect(x,top,width,h,t.m.card_radius,t.pal.card);
+        let wifi_on = k == 0 && s.wlan.as_ref().is_some_and(|w| matches!(w.power, Power::On | Power::Starting));
+        let color = if k == 0 && !wifi_on { SLATE } else { BLUE };
+        let icon_x = x+(width-t.m.icon)/2.0;
+        let icon_y = top+t.m.dp(12.0);
+        if k == 1 {
+            // A capture-frame outline rather than a phone placeholder.
+            c.fill_round_rect(icon_x, icon_y, t.m.icon, t.m.icon, t.m.icon/2.0, color);
+            let inset=t.m.icon*0.25;
+            c.stroke_round_rect(icon_x+inset,icon_y+inset,t.m.icon-inset*2.0,t.m.icon-inset*2.0,t.m.dp(3.0),t.m.dp(1.6),Rgba::rgb(255,255,255));
+        } else {
+            icons::tile(&mut c,t,icon_x,icon_y,color,icon);
+        }
+        c.text_top(&f.body,label,x+t.m.dp(4.0),top+t.m.dp(69.0),t.m.sub_px,t.pal.text,Some(width-t.m.dp(8.0)));
+        out.push(Hit{rect:Rect::new(x,top,width,h),action});
+    }
+    let network = s.wlan.as_ref().map_or(l.among("Wi-Fi 不可用", "Wi-Fi 無法使用", "Wi-Fi unavailable").to_string(), |w| fmt::wlan_value(l,w).to_string());
+    let network_bottom=widgets::footnote(&mut c,t,f,top+t.m.dp(104.0),&network);
+    let light=widgets::slider_card(&mut c,t,f,network_bottom+t.m.card_gap,Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
+    out.push(Hit{rect:light.track,action:Action::Slider(Slider::Brightness)});
+    let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.card_gap,Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
+    out.push(Hit{rect:vibration.track,action:Action::Slider(Slider::Vibration)});
+    let close=widgets::list(&mut c,t,f,vibration.bottom+t.m.card_gap,&[
+        Row::new(l.among("收起控制中心", "收起控制中心", "Close control centre")),
+    ]);
+    out.extend(hits(&close.rows,&[Action::Back]));
+    Frame::new(t,fit(c,t,close.bottom),out,l.among("控制中心","控制中心","Control centre"),top)
 }
 
 #[cfg(test)]

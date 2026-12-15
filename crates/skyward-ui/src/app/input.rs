@@ -44,6 +44,63 @@ impl App {
             }
             return Vec::new();
         }
+        // Reserve the narrow status-bar strip for the control-centre gesture.
+        // Never turn the release of that gesture into a page tap.
+        let centre = self.screen() == Screen::ControlCenter;
+        match ev {
+            Touch::Down(id, x, y) if self.finger.is_none()
+                && y <= self.theme().m.dp(if centre { 120.0 } else { 32.0 })
+                && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled)
+                && !self.charge_shown() => {
+                self.control_pull = Some((id, x, y));
+                self.stir(now);
+                return Vec::new();
+            }
+            Touch::Move(id, x, y) if self.control_pull.is_some_and(|(held, _, _)| held == id) => {
+                let (_, start_x, start_y) = self.control_pull.unwrap();
+                let distance = self.theme().m.dp(52.0);
+                if centre && start_y - y > distance && (x - start_x).abs() < distance {
+                    self.control_pull = None;
+                    self.end_turn();
+                    let effects = self.act(Action::Back, now);
+                    self.finger = Some(id);
+                    self.drag = Drag::Held;
+                    return effects;
+                } else if !centre && y - start_y > distance && (x - start_x).abs() < distance {
+                    self.control_pull = None;
+                    self.end_turn();
+                    self.open(Screen::ControlCenter);
+                    self.refresh();
+                    // Consume the finger until its release.
+                    self.finger = Some(id);
+                    self.drag = Drag::Held;
+                }
+                return Vec::new();
+            }
+            Touch::Up(id) if self.control_pull.is_some_and(|(held, _, _)| held == id) => {
+                self.control_pull = None;
+                return Vec::new();
+            }
+            _ => (),
+        }
+        if self.screen() == Screen::ControlCenter && !self.split_active()
+            && self.finger.is_none()
+            && let Touch::Down(id, x, y) = ev
+            && let Some(frame) = self.frame.as_ref()
+        {
+            let t = self.theme();
+            let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h)
+                .fold(t.m.content_top, f32::max) + t.m.dp(16.0);
+            let outside = x < t.m.margin / 2.0 || x > self.w as f32 - t.m.margin / 2.0 || y > bottom;
+            if outside {
+                self.end_turn();
+                let effects = self.act(Action::Back, now);
+                self.control_background = None;
+                self.finger = Some(id);
+                self.drag = Drag::Held;
+                return effects;
+            }
+        }
         // A finger on the glass puts the keys' light out, whatever a key
         // held down was doing comes to nothing, and a page sliding comes to
         // rest.
@@ -689,7 +746,7 @@ mod tests {
         let t = Theme::light(W, H, PPD);
         let mut app = App::new(Screen::Home, W, H, PPD);
         let mut c = Canvas::new(W, H);
-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Backup)).expect("on the home page").rect;
+        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Mount)).expect("on the home page").rect;
         // The card between the row's words and its arrow.
         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
         app.compose(&mut c, &f, &i, "12:00", 0);
@@ -725,7 +782,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let t = Theme::light(W, H, PPD);
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Backup)).expect("on the home page").rect;
+        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Mount)).expect("on the home page").rect;
         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
         app.touch(Touch::Down(0, x, y), &f, 1000);
         app.touch(Touch::Move(0, x, y + t.m.dp(30.0)), &f, 1050);
@@ -873,5 +930,153 @@ mod tests {
         app.touch(Touch::Move(0, 40.0, 2100.0), &f, 32);
         app.touch(Touch::Up(0), &f, 40);
         assert_eq!(app.cue.as_ref().map(|c| c.1), Some(at), "it sinks back where it was");
+    }
+}
+
+#[cfg(test)]
+mod control_centre_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn pull_down_opens_and_title_swipe_closes_without_tapping_page() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.frame(&f, &i);
+        let dp = app.theme().m;
+        let x = W as f32 / 2.0;
+        app.touch(Touch::Down(0, x, dp.dp(12.0)), &f, 1000);
+        app.touch(Touch::Move(0, x, dp.dp(80.0)), &f, 1100);
+        app.touch(Touch::Up(0), &f, 1200);
+        assert_eq!(app.screen(), Screen::ControlCenter);
+        app.frame(&f, &i);
+        app.touch(Touch::Down(0, x, dp.dp(110.0)), &f, 2000);
+        app.touch(Touch::Move(0, x, dp.dp(40.0)), &f, 2100);
+        app.touch(Touch::Up(0), &f, 2200);
+        assert_eq!(app.screen(), Screen::Home);
+    }
+    #[test]
+    fn centre_buttons_are_below_swipe_zone() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::ControlCenter, W, H, PPD);
+        let limit = app.theme().m.dp(120.0);
+        let frame = app.frame(&f, &i);
+        for action in [Action::ControlScreenshot, Action::ControlSleep, Action::Open(Screen::Settings), Action::ControlWlan] {
+            let hit = frame.hits.iter().find(|h| h.action == action).unwrap();
+            assert!(hit.rect.y > limit);
+        }
+    }
+}
+
+#[cfg(test)]
+mod control_action_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn control_screenshot_returns_to_underlying_page() {
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.open(Screen::ControlCenter);
+        let effects = app.act(Action::ControlScreenshot, 1000);
+        assert_eq!(app.screen(), Screen::Home);
+        assert_eq!(effects, vec![Effect::ControlScreenshot { storage: false }]);
+        assert!(app.turn.is_none());
+        assert!(app.morph.is_none());
+        assert!(app.backdrop.is_none());
+    }
+    #[test]
+    fn control_sleep_returns_home_and_turns_display_off() {
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.open(Screen::ControlCenter);
+        app.act(Action::ControlSleep, 1000);
+        assert_eq!(app.screen(), Screen::Home);
+        assert!(!app.display_on());
+    }
+    #[test]
+    fn control_actions_do_not_pop_the_only_page() {
+        let mut app = App::new(Screen::ControlCenter, W, H, PPD);
+        app.act(Action::ControlScreenshot, 1000);
+        assert_eq!(app.stack.len(), 1);
+        app.act(Action::ControlSleep, 2000);
+        assert_eq!(app.stack.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod control_wifi_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn shortcut_uses_existing_wifi_state_machine() {
+        let mut app=App::new(Screen::Home,W,H,PPD);
+        app.state.wlan=Some(Wlan::default());
+        assert_eq!(app.act(Action::ControlWlan,1000),vec![Effect::Wlan(true)]);
+        assert!(matches!(app.state.wlan.as_ref().unwrap().power,Power::Starting));
+        assert_eq!(app.act(Action::ControlWlan,2000),vec![Effect::Wlan(false)]);
+        assert!(matches!(app.state.wlan.as_ref().unwrap().power,Power::Off));
+    }
+    #[test]
+    fn absent_wifi_does_not_panic_or_start_a_worker() {
+        let mut app=App::new(Screen::Home,W,H,PPD);
+        app.state.wlan=None;
+        assert!(app.act(Action::ControlWlan,1000).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod application_directory_tests {
+    use super::*;
+    use crate::app::testing::*;
+    fn package(path: &str) -> skyward_app_records::Package {
+        skyward_app_records::Package { name: "com.example.app".into(), label: None, version: "1".into(), code_path: path.into(), category: skyward_app_records::Category::User }
+    }
+    #[test]
+    fn apk_path_opens_parent_and_resets_file_selection() {
+        let mut app=App::new(Screen::ApplicationInfo,W,H,PPD);
+        app.state.applications=Ok(vec![package("/data/app/example/base.apk")]);
+        assert_eq!(app.act(Action::OpenApplicationDirectory,1000),vec![Effect::ReadDir("/data/app/example".into())]);
+        assert_eq!(app.screen(),Screen::Files);
+        assert_eq!(app.state.files.path,"/data/app/example");
+        assert!(app.state.ticked.is_none() && app.state.clip.is_none());
+    }
+    #[test]
+    fn relative_and_parent_paths_do_not_open_file_manager() {
+        for path in ["data/app/example", "/data/app/../system"] {
+            let mut app=App::new(Screen::ApplicationInfo,W,H,PPD);
+            app.state.applications=Ok(vec![package(path)]);
+            assert!(app.act(Action::OpenApplicationDirectory,1000).is_empty());
+            assert_eq!(app.screen(),Screen::ApplicationInfo);
+        }
+    }
+}
+
+#[cfg(test)]
+mod control_overlay_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn outside_tap_closes_and_release_does_not_activate_underlying_page() {
+        let (f,i)=(fonts(),info());
+        let mut app=App::new(Screen::Home,W,H,PPD);
+        app.open(Screen::ControlCenter);
+        let bottom=app.frame(&f,&i).hits.iter().map(|h|h.rect.y+h.rect.h).fold(0.0,f32::max);
+        let y=bottom+app.theme().m.dp(24.0);
+        app.touch(Touch::Down(0,W as f32/2.0,y),&f,1000);
+        assert_eq!(app.screen(),Screen::Home);
+        app.touch(Touch::Up(0),&f,1010);
+        assert_eq!(app.screen(),Screen::Home);
+    }
+    #[test]
+    fn repeated_composition_does_not_accumulate_background_dimming() {
+        let (f,i)=(fonts(),info());
+        let mut app=App::new(Screen::Home,W,H,PPD);
+        let mut canvas=Canvas::new(W,H);
+        app.compose(&mut canvas,&f,&i,"12:00",1000);
+        app.open(Screen::ControlCenter);
+        app.compose(&mut canvas,&f,&i,"12:00",2000);
+        let first=canvas.data.clone();
+        app.compose(&mut canvas,&f,&i,"12:00",2000);
+        assert_eq!(canvas.data,first);
+        app.act(Action::ControlScreenshot,2100);
+        app.compose(&mut canvas,&f,&i,"12:00",2200);
+        assert!(app.control_background.is_none());
     }
 }

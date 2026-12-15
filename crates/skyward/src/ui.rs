@@ -2954,6 +2954,12 @@ impl Pages<'_> {
             Effect::Ticks => self.ticks()?,
             // The panel shows the last frame drawn, which is what is
             // saved; one that cannot be is the page's to report.
+            Effect::ControlScreenshot { storage } => {
+                self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
+                let saved = save_screenshot(&self.screen, storage, self.app.state.zone())
+                    .map_err(|e| format!("{e:#}"));
+                self.app.screenshot_saved(saved, now);
+            }
             Effect::Screenshot { storage } => {
                 let t0 = Instant::now();
                 let saved = save_screenshot(&self.screen, storage, self.app.state.zone()).map_err(|e| format!("{e:#}"));
@@ -3075,6 +3081,20 @@ impl Pages<'_> {
                 } else { Err("请先解密 data / Decrypt data first".into()) };
                 self.app.refresh();
                 return Ok(vec![Effect::ReadWallpaperThumbnails]);
+            }
+            Effect::ReadApplications => {
+                let result = (|| -> Result<Vec<skyward_app_records::Package>> {
+                    ensure!(self.app.state.data.storage_open(), "请先解密内部存储 / Unlock data first");
+                    use std::io::Read;
+                    let file = fs::File::open("/data/system/packages.xml")?;
+                    ensure!(file.metadata()?.is_file(), "package records are not a regular file");
+                    let mut bytes = Vec::new();
+                    file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+                    let mut rows=skyward_app_records::parse(&bytes)?;
+                    rows.sort_by(|a,b| a.name.cmp(&b.name));
+                    Ok(rows)
+                })().map_err(|e|format!("{e:#}"));
+                self.app.applications_loaded(result);
             }
             Effect::ReadRootModules => {
                 self.app.state.root_modules = if self.app.state.data.storage_open() {
