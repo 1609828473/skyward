@@ -1,0 +1,1142 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2006,6 +2006,15 @@
+ ]
+ 
+ [[package]]
++name = "quick-xml"
++version = "0.38.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
++dependencies = [
++ "memchr",
++]
++
++[[package]]
+ name = "quote"
+ version = "1.0.47"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -2480,6 +2489,7 @@
+  "libc",
+  "procfs",
+  "sha2 0.10.9",
++ "skyward-app-records",
+  "skyward-backup",
+  "skyward-binder",
+  "skyward-block",
+@@ -2502,6 +2512,14 @@
+  "ureq",
+  "zip 8.6.0",
+  "zstd",
++]
++
++[[package]]
++name = "skyward-app-records"
++version = "0.6.1"
++dependencies = [
++ "anyhow",
++ "quick-xml",
+ ]
+ 
+ [[package]]
+@@ -2805,6 +2823,7 @@
+  "quote",
+  "serde",
+  "serde_json",
++ "skyward-app-records",
+  "skyward-info",
+  "skyward-install",
+  "skyward-modules",
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -2,6 +2,7 @@
+ resolver = "3"
+ members = [
+     "crates/skyward",
++    "crates/skyward-app-records",
+     "crates/skyward-config",
+     "crates/skyward-binder",
+     "crates/skyward-backup",
+--- a/crates/skyward/Cargo.toml
++++ b/crates/skyward/Cargo.toml
+@@ -12,6 +12,7 @@
+ path = "src/main.rs"
+ 
+ [dependencies]
++skyward-app-records = { path = "../skyward-app-records" }
+ anyhow = { workspace = true }
+ clap = { version = "4.5.51", features = ["derive"] }
+ skyward-config = { path = "../skyward-config" }
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -2954,6 +2954,12 @@
+             Effect::Ticks => self.ticks()?,
+             // The panel shows the last frame drawn, which is what is
+             // saved; one that cannot be is the page's to report.
++            Effect::ControlScreenshot { storage } => {
++                self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
++                let saved = save_screenshot(&self.screen, storage, self.app.state.zone())
++                    .map_err(|e| format!("{e:#}"));
++                self.app.screenshot_saved(saved, now);
++            }
+             Effect::Screenshot { storage } => {
+                 let t0 = Instant::now();
+                 let saved = save_screenshot(&self.screen, storage, self.app.state.zone()).map_err(|e| format!("{e:#}"));
+@@ -3075,6 +3081,20 @@
+                 } else { Err("请先解密 data / Decrypt data first".into()) };
+                 self.app.refresh();
+                 return Ok(vec![Effect::ReadWallpaperThumbnails]);
++            }
++            Effect::ReadApplications => {
++                let result = (|| -> Result<Vec<skyward_app_records::Package>> {
++                    ensure!(self.app.state.data.storage_open(), "请先解密内部存储 / Unlock data first");
++                    use std::io::Read;
++                    let file = fs::File::open("/data/system/packages.xml")?;
++                    ensure!(file.metadata()?.is_file(), "package records are not a regular file");
++                    let mut bytes = Vec::new();
++                    file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
++                    let mut rows=skyward_app_records::parse(&bytes)?;
++                    rows.sort_by(|a,b| a.name.cmp(&b.name));
++                    Ok(rows)
++                })().map_err(|e|format!("{e:#}"));
++                self.app.applications_loaded(result);
+             }
+             Effect::ReadRootModules => {
+                 self.app.state.root_modules = if self.app.state.data.storage_open() {
+--- /dev/null
++++ b/crates/skyward-app-records/Cargo.toml
+@@ -0,0 +1,12 @@
++[package]
++name = "skyward-app-records"
++version.workspace = true
++edition.workspace = true
++license.workspace = true
++[lints]
++workspace = true
++[dependencies]
++anyhow.workspace = true
++quick-xml = "0.38"
++[lib]
++path = "lib.rs"
+--- /dev/null
++++ b/crates/skyward-app-records/abx.rs
+@@ -0,0 +1,59 @@
++//! Bounded ABX reader emitting XML for the read-only package parser.
++use anyhow::{bail, ensure, Context, Result};
++use std::io::{Cursor, Read};
++struct Decoder<'a> { input: Cursor<&'a [u8]>, strings: Vec<String> }
++impl Decoder<'_> {
++    fn bytes(&mut self, n: usize) -> Result<Vec<u8>> {
++        ensure!(n <= 16 * 1024 * 1024, "ABX field too large");
++        let mut bytes=vec![0;n];self.input.read_exact(&mut bytes).context("truncated ABX")?;Ok(bytes)
++    }
++    fn num(&mut self,n:usize)->Result<u64>{Ok(self.bytes(n)?.into_iter().fold(0,|v,b|(v<<8)|u64::from(b)))}
++    fn utf(&mut self)->Result<String>{
++        let n=self.num(2)? as usize;let raw=self.bytes(n)?;let mut units=Vec::new();let mut i=0;
++        while i<raw.len(){let a=raw[i];i+=1;
++            let unit=if a<0x80 {ensure!(a!=0,"invalid modified UTF-8");u16::from(a)}
++            else if a&0xe0==0xc0 {ensure!(i<raw.len()&&raw[i]&0xc0==0x80,"invalid modified UTF-8");let v=(u16::from(a&31)<<6)|u16::from(raw[i]&63);i+=1;ensure!(v==0||v>=128,"overlong UTF-8");v}
++            else if a&0xf0==0xe0 {ensure!(i+1<raw.len()&&raw[i]&0xc0==0x80&&raw[i+1]&0xc0==0x80,"invalid modified UTF-8");let v=(u16::from(a&15)<<12)|(u16::from(raw[i]&63)<<6)|u16::from(raw[i+1]&63);i+=2;ensure!(v>=2048,"overlong UTF-8");v}
++            else {bail!("invalid modified UTF-8")};units.push(unit);
++        }
++        String::from_utf16(&units).context("invalid ABX UTF-16")
++    }
++    fn intern(&mut self)->Result<String>{let id=self.num(2)? as usize;if id==65535{let s=self.utf()?;if self.strings.len()<65535{self.strings.push(s.clone());}Ok(s)}else{self.strings.get(id).cloned().context("invalid ABX string reference")}}
++    fn value(&mut self,kind:u8)->Result<String>{Ok(match kind {
++        0x10=>String::new(),0x20=>self.utf()?,0x30=>self.intern()?,
++        0x60=>(self.num(4)? as u32 as i32).to_string(),0x70=>format!("0x{:x}",self.num(4)?),
++        0x80=>(self.num(8)? as i64).to_string(),0x90=>format!("0x{:x}",self.num(8)?),
++        0xa0=>f32::from_bits(self.num(4)? as u32).to_string(),0xb0=>f64::from_bits(self.num(8)?).to_string(),
++        0xc0=>"true".into(),0xd0=>"false".into(),
++        0x40|0x50=>{let n=self.num(2)? as usize;let raw=self.bytes(n)?;raw.iter().map(|b|format!("{b:02x}")).collect()},
++        _=>bail!("unsupported ABX value type")
++    })}
++}
++fn escape(s:&str)->String{quick_xml::escape::escape(s).into_owned()}
++fn name(s:&str)->Result<()> {ensure!(!s.is_empty()&&s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'|b':'|b'.')),"invalid ABX XML name");Ok(())}
++pub fn decode(data:&[u8])->Result<Vec<u8>>{
++    ensure!(data.starts_with(b"ABX\0")&&data.len()<=16*1024*1024,"invalid ABX header or size");
++    let mut d=Decoder{input:Cursor::new(&data[4..]),strings:Vec::new()};let mut xml=String::new();let mut stack=Vec::new();let mut pending=false;let mut roots=0;
++    for _ in 0..500_000 {
++        let token=d.num(1)? as u8;let event=token&15;let kind=token&240;
++        if event!=15&&pending{xml.push('>');pending=false;}
++        match event {
++            0=>ensure!(xml.is_empty(),"late ABX start"),
++            1=>{ensure!(stack.is_empty()&&roots==1&&d.input.position() as usize==data.len()-4,"invalid ABX document end");return Ok(xml.into_bytes());},
++            2=>{let tag=d.intern()?;name(&tag)?;ensure!(stack.len()<128,"ABX nesting too deep");if stack.is_empty(){roots+=1;ensure!(roots==1,"multiple roots");}xml.push('<');xml.push_str(&tag);stack.push(tag);pending=true;},
++            3=>{let tag=d.intern()?;ensure!(stack.pop().as_deref()==Some(tag.as_str()),"unbalanced ABX tags");xml.push_str("</");xml.push_str(&tag);xml.push('>');},
++            15=>{ensure!(pending,"attribute outside start tag");let key=d.intern()?;name(&key)?;let value=d.value(kind)?;xml.push(' ');xml.push_str(&key);xml.push_str("=\"");xml.push_str(&escape(&value));xml.push('"');},
++            4..=9=>{let text=d.value(kind)?;if matches!(event,4|5|7){xml.push_str(&escape(&text));}},
++            _=>bail!("unsupported ABX event")
++        }
++        ensure!(xml.len()<=32*1024*1024,"expanded ABX too large");
++    }
++    bail!("too many ABX events")
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn intern(s:&str)->Vec<u8>{let mut b=vec![255,255];b.extend_from_slice(&(s.len() as u16).to_be_bytes());b.extend_from_slice(s.as_bytes());b}
++    #[test]fn typed_flags_and_references(){let mut b=b"ABX\0\x10\x32".to_vec();b.extend(intern("packages"));b.push(0x32);b.extend(intern("package"));b.push(0x2f);b.extend(intern("name"));b.extend_from_slice(&[0,8]);b.extend_from_slice(b"com.test");b.push(0x6f);b.extend(intern("publicFlags"));b.extend_from_slice(&128u32.to_be_bytes());b.extend_from_slice(&[0x33,0,1,0x33,0,0,0x11]);let rows=crate::parse(&b).unwrap();assert_eq!(rows[0].category,crate::Category::System);}
++    #[test]fn rejects_truncated_and_bad_pool(){for b in [b"ABX\0".as_slice(),b"ABX\0\x32\0\x01",b"ABX\0\x32\xff\xff\0\x05a"]{assert!(decode(b).is_err());}}
++}
+\ No newline at end of file
+--- /dev/null
++++ b/crates/skyward-app-records/lib.rs
+@@ -0,0 +1,83 @@
++//! Read-only package records. No installation or removal operations.
++mod abx;
++
++
++
++use anyhow::{bail, ensure, Result};
++use quick_xml::{events::Event, Reader};
++use std::collections::{BTreeMap, BTreeSet};
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Category { System, User, Unknown }
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Package {
++    pub name: String,
++    pub label: Option<String>,
++    pub version: String,
++    pub code_path: String,
++    pub category: Category,
++}
++const MAX_BYTES: usize = 16 * 1024 * 1024;
++fn number(value: &str) -> Option<u64> {
++    if let Some(hex) = value.strip_prefix("0x") { u64::from_str_radix(hex, 16).ok() } else { value.parse().ok() }
++}
++fn package(attrs: &BTreeMap<String,String>, protected: &BTreeSet<String>) -> Result<Package> {
++    let name = attrs.get("name").cloned().unwrap_or_default();
++    ensure!(!name.is_empty() && name.len() <= 255 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'_'), "invalid package name");
++    let code_path = attrs.get("codePath").cloned().unwrap_or_default();
++    let flags = attrs.get("publicFlags").or_else(||attrs.get("flags")).and_then(|v|number(v));
++    let safe = code_path.starts_with('/') && !code_path.split('/').any(|p|p == "..");
++    let system_path = safe && ["/system/","/system_ext/","/product/","/vendor/","/odm/","/oem/","/apex/"].iter().any(|root|code_path.starts_with(root));
++    let category = if protected.contains(&name) || system_path || flags.is_some_and(|v|v & 129 != 0) { Category::System }
++        else if safe && code_path.starts_with("/data/app/") && flags.is_some() { Category::User } else { Category::Unknown };
++    Ok(Package { name, label: None, version: attrs.get("version").cloned().unwrap_or_default(), code_path, category })
++}
++/// Parse package XML, decoding ABX when its header is present.
++pub fn parse(data: &[u8]) -> Result<Vec<Package>> {
++    ensure!(data.len() <= MAX_BYTES,"package records too large");
++    let decoded;
++    let data = if data.starts_with(b"ABX\0") { decoded = abx::decode(data)?; decoded.as_slice() } else { data };
++    let mut reader = Reader::from_reader(data);
++    let mut records = Vec::new(); let mut protected = BTreeSet::new(); let mut depth = 0usize; let mut root = false; let mut ended = false;
++    loop {
++        let event = reader.read_event()?;
++        let empty = matches!(event, Event::Empty(_));
++        match event {
++            Event::DocType(_) => bail!("document declarations not allowed"),
++            Event::Start(ref event) | Event::Empty(ref event) => {
++                let tag = String::from_utf8(event.name().as_ref().to_vec())?;
++                if depth == 0 { ensure!(!root && tag == "packages","unexpected package root");root = true; }
++                ensure!(!ended && depth < 128,"invalid nesting");
++                let mut attrs = BTreeMap::new();
++                for attr in event.attributes() { let attr = attr?; let key = String::from_utf8(attr.key.as_ref().to_vec())?;let value = attr.decode_and_unescape_value(reader.decoder())?.into_owned();ensure!(attrs.insert(key,value).is_none(),"duplicate attribute"); }
++                if depth == 1 {
++                    if tag == "package" { records.push(attrs); }
++                    else if matches!(tag.as_str(),"updated-package"|"disabled-system-package") && let Some(name)=attrs.get("name") {protected.insert(name.clone());}
++                }
++                if !empty {depth+=1;} else if depth == 0 { ended=true; }
++            }
++            Event::End(_) => { ensure!(depth>0,"unbalanced tags");depth-=1;if depth==0 {ended=true;} }
++            Event::Eof => break,
++            _ => (),
++        }
++        ensure!(records.len() <= 100_000,"too many packages");
++    }
++    ensure!(root && ended && depth==0,"incomplete package records");
++    let mut seen=BTreeSet::new();let mut result=Vec::new();
++    for attrs in records {let row=package(&attrs,&protected)?;ensure!(seen.insert(row.name.clone()),"duplicate package");result.push(row);}
++    result.sort_by(|a,b|a.name.cmp(&b.name));Ok(result)
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test] fn categories_and_updated_system() {
++        let xml=br#"<packages><package name="com.user" codePath="/data/app/a" publicFlags="0"/><package name="com.updated" codePath="/data/app/b" publicFlags="0"/><updated-package name="com.updated"/><package name="com.sys" codePath="/system/app/a"/></packages>"#;
++        let rows=parse(xml).unwrap();assert_eq!(rows.len(),3);assert_eq!(rows[0].category,Category::System);assert_eq!(rows[1].category,Category::System);assert_eq!(rows[2].category,Category::User);
++    }
++    #[test] fn malformed_and_binary_are_rejected() {
++        for bytes in [b"ABX\0".as_slice(),b"<packages>",b"<!DOCTYPE packages><packages/>",b"<wrong/>"] {assert!(parse(bytes).is_err());}
++    }
++    #[test] fn missing_flags_stays_unknown() {
++        assert_eq!(parse(br#"<packages><package name="com.test" codePath="/data/app/test"/></packages>"#).unwrap()[0].category,Category::Unknown);
++    }
++}
+\ No newline at end of file
+--- a/crates/skyward-preview/src/main.rs
++++ b/crates/skyward-preview/src/main.rs
+@@ -209,6 +209,31 @@
+     }
+ 
+     let info = nezha(&cfg);
++    if args.iter().any(|arg| arg == "--home06") {
++        let cfg = DeviceConfig::load(root.join("devices/dada.toml"))?;
++        let (w,h) = (cfg.display.width,cfg.display.height);
++        let ppd=cfg.display.density as f32/160.0;
++        let mut info=info.clone();
++        info.model=cfg.device.model.clone();
++        info.codename=cfg.device.codename.clone();
++        info.os_version=cfg.stock.as_ref().map(|stock|stock.version.clone());
++        for dark in [false,true] {
++            let mut app=App::new(Screen::Home,w,h,ppd);
++            app.state.lang=lang;
++            app.state.dark=dark;
++            app.state.data=Data::Open;
++            let mut canvas=Canvas::new(w,h);
++            app.compose(&mut canvas,&fonts,&info,"12:00",1000);
++            let mode=if dark { "dark" } else { "light" };
++            write_png(&out.join(format!("06-home-{mode}.png")),&canvas)?;
++            app.touch(skyward_ui::app::Touch::Down(0,w as f32/2.0,ppd*12.0),&fonts,2000);
++            app.touch(skyward_ui::app::Touch::Move(0,w as f32/2.0,ppd*80.0),&fonts,2100);
++            app.touch(skyward_ui::app::Touch::Up(0),&fonts,2200);
++            app.compose(&mut canvas,&fonts,&info,"12:00",3000);
++            write_png(&out.join(format!("06-control-{mode}.png")),&canvas)?;
++        }
++        return Ok(());
++    }
+     let pending = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info.clone() };
+     let pattern = Data::Locked { user: 0, keys: Keys::Pattern, checking: false };
+     // Whole pages, the way a long screenshot shows them. The About page's
+--- a/crates/skyward-ui/Cargo.toml
++++ b/crates/skyward-ui/Cargo.toml
+@@ -8,6 +8,7 @@
+ workspace = true
+ 
+ [dependencies]
++skyward-app-records = { path = "../skyward-app-records" }
+ anyhow = { workspace = true }
+ ab_glyph = "0.2.32"
+ # The stock status bar's outlines are filled as glyphs are.
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -7,6 +7,34 @@
+     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
+         let l = self.state.lang;
+         match action {
++            Action::ControlWlan => {
++                if self.state.wlan.is_some() {
++                    return self.act(Action::Toggle(Switch::Wlan), now);
++                }
++                self.say(l.among("此设备未配置 Wi-Fi", "此裝置未設定 Wi-Fi", "Wi-Fi is not configured"), now);
++            }
++            Action::ControlSleep => {
++                if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
++                    self.end_turn();
++                    self.backdrop = None;
++                    self.morph = None;
++                    self.stack.pop();
++                    self.settle_page();
++                }
++                self.sleep(now);
++            }
++            Action::ControlScreenshot => {
++                if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
++                    self.end_turn();
++                    self.backdrop = None;
++                    self.morph = None;
++                    self.stack.pop();
++                    self.settle_page();
++                    self.refresh();
++                }
++                return vec![Effect::ControlScreenshot { storage: self.state.place_open(Place::Storage) }];
++            }
++
+             Action::ChooseWallpaperDirectory => {
+                 self.state.choosing_wallpaper_directory = true;
+                 self.state.ticked = None;
+@@ -101,6 +129,37 @@
+                 if let Some(m) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module))
+                     && m.problem.is_none() && !m.pending_update && !m.pending_removal
+                 { return vec![Effect::SetRootModule { expected: m.clone(), enabled: m.disabled }]; }
++            }
++            Action::OpenApplicationDirectory => {
++                if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) {
++                    let path = std::path::Path::new(&package.code_path);
++                    if path.is_absolute() && path.components().all(|part| !matches!(part, std::path::Component::ParentDir)) {
++                        let folder = if path.extension().is_some_and(|ext| ext == "apk") { path.parent().unwrap_or(path) } else { path };
++                        let folder = folder.to_string_lossy().into_owned();
++                        self.state.files = Folder::new(&folder);
++                        self.state.file = None;
++                        self.state.ticked = None;
++                        self.state.clip = None;
++                        self.open(Screen::Files);
++                        return vec![Effect::ReadDir(folder)];
++                    }
++                }
++            }
++            Action::RefreshApplications => return vec![Effect::ReadApplications],
++            Action::ApplicationsFilter(filter) => {
++                self.state.applications_filter = filter.min(3);
++                self.state.applications_page = 0;
++                self.refresh();
++            }
++            Action::ApplicationsPage(next) => {
++                let count = self.state.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| application_matches(p, self.state.applications_filter)).count());
++                let last = count.saturating_sub(1) / 12;
++                self.state.applications_page = if next { (self.state.applications_page + 1).min(last) } else { self.state.applications_page.saturating_sub(1) };
++                self.refresh();
++            }
++            Action::ApplicationInfo(index) => {
++                self.state.application_selected = index;
++                self.open(Screen::ApplicationInfo);
+             }
+             Action::RefreshRootModules => return vec![Effect::ReadRootModules],
+             Action::RootModuleDetail(index) => {
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -204,6 +204,30 @@
+     /// while a cable has just gone in, both as dark as the content stands
+     /// as the panel goes off or comes up.
+     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
++        if self.screen() == Screen::ControlCenter && !self.split_active() {
++            let t = self.theme();
++            if self.control_background.as_ref().is_none_or(|image| image.w != out.w || image.h != out.h) {
++                self.control_background = Some(out.clone());
++            }
++            let frame = self.frame(f, info);
++            let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(t.m.content_top, f32::max) + t.m.dp(16.0);
++            let layer = frame.canvas.clone();
++            out.put(self.control_background.as_ref().expect("background prepared"), 0);
++            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha(90));
++            let panel_top = t.m.content_top - t.m.dp(24.0);
++            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - panel_top, t.m.dp(28.0), t.pal.bg);
++            out.overlay_rows(&layer, 0, layer.h as i32, 0);
++            widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
++            if self.toast.as_ref().is_some_and(|message| now >= message.1) {
++                self.toast = None;
++            }
++            if let Some((text, _)) = &self.toast {
++                widgets::toast(out, &t, f, text, None);
++            }
++            out.dim(self.curtain.level(now));
++            return;
++        }
++        self.control_background = None;
+         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
+         if charge < 1.0 {
+             self.compose_page(out, f, info, clock, now);
+--- a/crates/skyward-ui/src/app/input.rs
++++ b/crates/skyward-ui/src/app/input.rs
+@@ -43,6 +43,63 @@
+                 self.finger = Some(finger);
+             }
+             return Vec::new();
++        }
++        // Reserve the narrow status-bar strip for the control-centre gesture.
++        // Never turn the release of that gesture into a page tap.
++        let centre = self.screen() == Screen::ControlCenter;
++        match ev {
++            Touch::Down(id, x, y) if self.finger.is_none()
++                && y <= self.theme().m.dp(if centre { 120.0 } else { 32.0 })
++                && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled)
++                && !self.charge_shown() => {
++                self.control_pull = Some((id, x, y));
++                self.stir(now);
++                return Vec::new();
++            }
++            Touch::Move(id, x, y) if self.control_pull.is_some_and(|(held, _, _)| held == id) => {
++                let (_, start_x, start_y) = self.control_pull.unwrap();
++                let distance = self.theme().m.dp(52.0);
++                if centre && start_y - y > distance && (x - start_x).abs() < distance {
++                    self.control_pull = None;
++                    self.end_turn();
++                    let effects = self.act(Action::Back, now);
++                    self.finger = Some(id);
++                    self.drag = Drag::Held;
++                    return effects;
++                } else if !centre && y - start_y > distance && (x - start_x).abs() < distance {
++                    self.control_pull = None;
++                    self.end_turn();
++                    self.open(Screen::ControlCenter);
++                    self.refresh();
++                    // Consume the finger until its release.
++                    self.finger = Some(id);
++                    self.drag = Drag::Held;
++                }
++                return Vec::new();
++            }
++            Touch::Up(id) if self.control_pull.is_some_and(|(held, _, _)| held == id) => {
++                self.control_pull = None;
++                return Vec::new();
++            }
++            _ => (),
++        }
++        if self.screen() == Screen::ControlCenter && !self.split_active()
++            && self.finger.is_none()
++            && let Touch::Down(id, x, y) = ev
++            && let Some(frame) = self.frame.as_ref()
++        {
++            let t = self.theme();
++            let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h)
++                .fold(t.m.content_top, f32::max) + t.m.dp(16.0);
++            let outside = x < t.m.margin / 2.0 || x > self.w as f32 - t.m.margin / 2.0 || y > bottom;
++            if outside {
++                self.end_turn();
++                let effects = self.act(Action::Back, now);
++                self.control_background = None;
++                self.finger = Some(id);
++                self.drag = Drag::Held;
++                return effects;
++            }
+         }
+         // A finger on the glass puts the keys' light out, whatever a key
+         // held down was doing comes to nothing, and a page sliding comes to
+@@ -689,7 +746,7 @@
+         let t = Theme::light(W, H, PPD);
+         let mut app = App::new(Screen::Home, W, H, PPD);
+         let mut c = Canvas::new(W, H);
+-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Backup)).expect("on the home page").rect;
++        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Mount)).expect("on the home page").rect;
+         // The card between the row's words and its arrow.
+         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
+         app.compose(&mut c, &f, &i, "12:00", 0);
+@@ -725,7 +782,7 @@
+         let (f, i) = (fonts(), info());
+         let t = Theme::light(W, H, PPD);
+         let mut app = App::new(Screen::Home, W, H, PPD);
+-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Backup)).expect("on the home page").rect;
++        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Mount)).expect("on the home page").rect;
+         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
+         app.touch(Touch::Down(0, x, y), &f, 1000);
+         app.touch(Touch::Move(0, x, y + t.m.dp(30.0)), &f, 1050);
+@@ -875,3 +932,151 @@
+         assert_eq!(app.cue.as_ref().map(|c| c.1), Some(at), "it sinks back where it was");
+     }
+ }
++
++#[cfg(test)]
++mod control_centre_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn pull_down_opens_and_title_swipe_closes_without_tapping_page() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        app.frame(&f, &i);
++        let dp = app.theme().m;
++        let x = W as f32 / 2.0;
++        app.touch(Touch::Down(0, x, dp.dp(12.0)), &f, 1000);
++        app.touch(Touch::Move(0, x, dp.dp(80.0)), &f, 1100);
++        app.touch(Touch::Up(0), &f, 1200);
++        assert_eq!(app.screen(), Screen::ControlCenter);
++        app.frame(&f, &i);
++        app.touch(Touch::Down(0, x, dp.dp(110.0)), &f, 2000);
++        app.touch(Touch::Move(0, x, dp.dp(40.0)), &f, 2100);
++        app.touch(Touch::Up(0), &f, 2200);
++        assert_eq!(app.screen(), Screen::Home);
++    }
++    #[test]
++    fn centre_buttons_are_below_swipe_zone() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::ControlCenter, W, H, PPD);
++        let limit = app.theme().m.dp(120.0);
++        let frame = app.frame(&f, &i);
++        for action in [Action::ControlScreenshot, Action::ControlSleep, Action::Open(Screen::Settings), Action::ControlWlan] {
++            let hit = frame.hits.iter().find(|h| h.action == action).unwrap();
++            assert!(hit.rect.y > limit);
++        }
++    }
++}
++
++#[cfg(test)]
++mod control_action_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn control_screenshot_returns_to_underlying_page() {
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        app.open(Screen::ControlCenter);
++        let effects = app.act(Action::ControlScreenshot, 1000);
++        assert_eq!(app.screen(), Screen::Home);
++        assert_eq!(effects, vec![Effect::ControlScreenshot { storage: false }]);
++        assert!(app.turn.is_none());
++        assert!(app.morph.is_none());
++        assert!(app.backdrop.is_none());
++    }
++    #[test]
++    fn control_sleep_returns_home_and_turns_display_off() {
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        app.open(Screen::ControlCenter);
++        app.act(Action::ControlSleep, 1000);
++        assert_eq!(app.screen(), Screen::Home);
++        assert!(!app.display_on());
++    }
++    #[test]
++    fn control_actions_do_not_pop_the_only_page() {
++        let mut app = App::new(Screen::ControlCenter, W, H, PPD);
++        app.act(Action::ControlScreenshot, 1000);
++        assert_eq!(app.stack.len(), 1);
++        app.act(Action::ControlSleep, 2000);
++        assert_eq!(app.stack.len(), 1);
++    }
++}
++
++#[cfg(test)]
++mod control_wifi_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn shortcut_uses_existing_wifi_state_machine() {
++        let mut app=App::new(Screen::Home,W,H,PPD);
++        app.state.wlan=Some(Wlan::default());
++        assert_eq!(app.act(Action::ControlWlan,1000),vec![Effect::Wlan(true)]);
++        assert!(matches!(app.state.wlan.as_ref().unwrap().power,Power::Starting));
++        assert_eq!(app.act(Action::ControlWlan,2000),vec![Effect::Wlan(false)]);
++        assert!(matches!(app.state.wlan.as_ref().unwrap().power,Power::Off));
++    }
++    #[test]
++    fn absent_wifi_does_not_panic_or_start_a_worker() {
++        let mut app=App::new(Screen::Home,W,H,PPD);
++        app.state.wlan=None;
++        assert!(app.act(Action::ControlWlan,1000).is_empty());
++    }
++}
++
++#[cfg(test)]
++mod application_directory_tests {
++    use super::*;
++    use crate::app::testing::*;
++    fn package(path: &str) -> skyward_app_records::Package {
++        skyward_app_records::Package { name: "com.example.app".into(), label: None, version: "1".into(), code_path: path.into(), category: skyward_app_records::Category::User }
++    }
++    #[test]
++    fn apk_path_opens_parent_and_resets_file_selection() {
++        let mut app=App::new(Screen::ApplicationInfo,W,H,PPD);
++        app.state.applications=Ok(vec![package("/data/app/example/base.apk")]);
++        assert_eq!(app.act(Action::OpenApplicationDirectory,1000),vec![Effect::ReadDir("/data/app/example".into())]);
++        assert_eq!(app.screen(),Screen::Files);
++        assert_eq!(app.state.files.path,"/data/app/example");
++        assert!(app.state.ticked.is_none() && app.state.clip.is_none());
++    }
++    #[test]
++    fn relative_and_parent_paths_do_not_open_file_manager() {
++        for path in ["data/app/example", "/data/app/../system"] {
++            let mut app=App::new(Screen::ApplicationInfo,W,H,PPD);
++            app.state.applications=Ok(vec![package(path)]);
++            assert!(app.act(Action::OpenApplicationDirectory,1000).is_empty());
++            assert_eq!(app.screen(),Screen::ApplicationInfo);
++        }
++    }
++}
++
++#[cfg(test)]
++mod control_overlay_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn outside_tap_closes_and_release_does_not_activate_underlying_page() {
++        let (f,i)=(fonts(),info());
++        let mut app=App::new(Screen::Home,W,H,PPD);
++        app.open(Screen::ControlCenter);
++        let bottom=app.frame(&f,&i).hits.iter().map(|h|h.rect.y+h.rect.h).fold(0.0,f32::max);
++        let y=bottom+app.theme().m.dp(24.0);
++        app.touch(Touch::Down(0,W as f32/2.0,y),&f,1000);
++        assert_eq!(app.screen(),Screen::Home);
++        app.touch(Touch::Up(0),&f,1010);
++        assert_eq!(app.screen(),Screen::Home);
++    }
++    #[test]
++    fn repeated_composition_does_not_accumulate_background_dimming() {
++        let (f,i)=(fonts(),info());
++        let mut app=App::new(Screen::Home,W,H,PPD);
++        let mut canvas=Canvas::new(W,H);
++        app.compose(&mut canvas,&f,&i,"12:00",1000);
++        app.open(Screen::ControlCenter);
++        app.compose(&mut canvas,&f,&i,"12:00",2000);
++        let first=canvas.data.clone();
++        app.compose(&mut canvas,&f,&i,"12:00",2000);
++        assert_eq!(canvas.data,first);
++        app.act(Action::ControlScreenshot,2100);
++        app.compose(&mut canvas,&f,&i,"12:00",2200);
++        assert!(app.control_background.is_none());
++    }
++}
+--- a/crates/skyward-ui/src/app/keys.rs
++++ b/crates/skyward-ui/src/app/keys.rs
+@@ -499,16 +499,16 @@
+         let f = fonts();
+         let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
+         let mut app = App::new(Screen::Home, W, SNUG, PPD);
+-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
++        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Settings));
+         assert!(y > SNUG as f32, "below the screen to start with");
+-        light_on(&mut app, &f, &i, Stop::Hit(Action::Open(Screen::Reboot)));
++        light_on(&mut app, &f, &i, Stop::Hit(Action::Open(Screen::Settings)));
+         for ms in (0..3000).step_by(8) {
+             app.tick(ms);
+         }
+-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
++        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Settings));
+         assert!(y < SNUG as f32, "the page scrolled the lit row into view");
+         press(&mut app, Key::Power, 3000);
+-        assert_eq!(app.screen(), Screen::Reboot);
++        assert_eq!(app.screen(), Screen::Settings);
+     }
+ 
+     #[test]
+@@ -539,7 +539,7 @@
+         assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
+         press(&mut app, Key::VolumeUp, 0);
+         press(&mut app, Key::VolumeUp, 0);
+-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))), "up from the first goes round to the last");
++        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Settings))), "up from the first goes round to the last");
+         app.tick(5000);
+         let reboot = app.lit().expect("lit");
+         assert!(app.shows(&reboot, app.top().1), "scrolled into view");
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -92,6 +92,11 @@
+ /// The pages of the recovery.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Screen {
++    ControlCenter,
++    Applications,
++    ApplicationInfo,
++    BackupCenter,
++    ManagementCenter,
+     WallpaperAppearance,
+     WallpaperGallery,
+     WallpaperImagePreview,
+@@ -271,6 +276,9 @@
+ /// What a control does when touched.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum Action {
++    ControlWlan,
++    ControlScreenshot,
++    ControlSleep,
+     BeginWallpaperAppearance,
+     BrowseWallpaperImages,
+     PreviewWallpaperImage(usize),
+@@ -283,6 +291,11 @@
+     SaveWallpaperAppearance,
+     CancelWallpaperAppearance,
+     ResetWallpaperAppearance,
++    OpenApplicationDirectory,
++    RefreshApplications,
++    ApplicationsPage(bool),
++    ApplicationsFilter(u8),
++    ApplicationInfo(usize),
+     RefreshRootModules,
+     ToggleRootModule,
+     AskRemoveRootModule,
+@@ -535,6 +548,7 @@
+     ReadWallpaperThumbnails,
+     DecodeWallpaperPreview(String),
+     StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
++    ReadApplications,
+     ReadRootModules,
+     RemoveRootModule { expected: skyward_modules::root_manager::Entry },
+     SetRootModule { expected: skyward_modules::root_manager::Entry, enabled: bool },
+@@ -550,6 +564,8 @@
+     /// open, and otherwise held until it is, telling how it went with
+     /// [`App::screenshot_saved`].
+     Screenshot { storage: bool },
++    /// Recompose the returned page before saving a control-centre screenshot.
++    ControlScreenshot { storage: bool },
+     /// Offer internal storage to a computer over USB, or stop.
+     FileTransfer(bool),
+     /// Give a computer connected over USB a root shell over adb, or stop.
+@@ -1357,6 +1373,8 @@
+     /// The finger `drag` follows: the first to come down anywhere but on a
+     /// key of the on-screen keyboard, until it lifts. The page follows it
+     /// alone; fingers beside it only type.
++    control_background: Option<Canvas>,
++    control_pull: Option<(u32, f32, f32)>,
+     finger: Option<u32>,
+     /// The fingers on keys of the on-screen keyboard and of the row above
+     /// it, each with its own key, in the order they came down.
+@@ -1493,6 +1511,8 @@
+             pattern_wipe: None,
+             drag: Drag::Idle,
+             field: None,
++            control_background: None,
++            control_pull: None,
+             finger: None,
+             key_holds: Vec::new(),
+             tracker: Tracker::default(),
+@@ -1959,4 +1979,16 @@
+         self.layer = None;
+         self.dirty = true;
+     }
+-}
+\ No newline at end of file
++}
++impl App {
++    pub fn applications_loaded(&mut self, records: Result<Vec<skyward_app_records::Package>, String>) {
++        self.state.applications = records;
++        self.state.applications_page = 0;
++        self.refresh();
++    }
++}
++
++pub fn application_matches(p: &skyward_app_records::Package, filter: u8) -> bool {
++    use skyward_app_records::Category;
++    match filter { 1 => p.category == Category::User, 2 => p.category == Category::System, 3 => p.category == Category::Unknown, _ => true }
++}
+--- a/crates/skyward-ui/src/app/nav.rs
++++ b/crates/skyward-ui/src/app/nav.rs
+@@ -9,6 +9,11 @@
+ impl App {
+     /// Open `screen` over the page shown, sliding in over it.
+     pub(super) fn open(&mut self, screen: Screen) {
++        // A second opening must capture the newly shown page, never an old
++        // control-centre background left by a navigation action.
++        if screen == Screen::ControlCenter || self.screen() == Screen::ControlCenter {
++            self.control_background = None;
++        }
+         if self.split_active() {
+             self.split.as_mut().expect("split active").key_pane = Pane::Detail;
+         }
+@@ -363,6 +368,7 @@
+     /// how it learns which control a user's screen lock is answered with.
+     pub(super) fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
+         match s {
++            Screen::Applications => vec![Effect::ReadApplications],
+             Screen::RootModules => vec![Effect::ReadRootModules],
+             Screen::Mount => vec![Effect::ReadMounts],
+             Screen::Filesystems => vec![Effect::ReadFilesystems],
+@@ -535,10 +541,13 @@
+     #[test]
+     fn every_unfinished_entry_now_opens_its_page() {
+         let (f, i) = (fonts(), DeviceInfo { slot: Some(Slot::B), ..info() });
+-        let routes: [(Screen, Screen); 13] = [
++        let routes: [(Screen, Screen); 16] = [
+             (Screen::Home, Screen::Search),
+-            (Screen::Home, Screen::Backup),
+-            (Screen::Home, Screen::Restore),
++            (Screen::Home, Screen::BackupCenter),
++            (Screen::BackupCenter, Screen::Backup),
++            (Screen::BackupCenter, Screen::Restore),
++            (Screen::Home, Screen::ManagementCenter),
++            (Screen::ManagementCenter, Screen::Applications),
+             (Screen::Home, Screen::Advanced),
+             (Screen::Advanced, Screen::Files),
+             (Screen::Advanced, Screen::Terminal),
+--- a/crates/skyward-ui/src/app/scroll.rs
++++ b/crates/skyward-ui/src/app/scroll.rs
+@@ -202,13 +202,14 @@
+         let plain = info();
+         let mut app = App::new(Screen::Home, W, SNUG, PPD);
+         let fr = app.frame(&f, &plain);
+-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
+-        assert!(reboot.y + reboot.h <= SNUG as f32, "without the notice the rows fit the screen");
++        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Settings)).expect("a reboot row").rect;
++        let plain_bottom = reboot.y + reboot.h;
+         let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
+         let mut app = App::new(Screen::Home, W, SNUG, PPD);
+         let fr = app.frame(&f, &i);
+-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
+-        assert!(reboot.y + reboot.h > SNUG as f32, "the notice pushes the last row below the screen");
++        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Settings)).expect("a reboot row").rect;
++        assert!(reboot.y + reboot.h > plain_bottom, "the notice increases the home page content height");
++        assert!(reboot.y + reboot.h > SNUG as f32, "the last row needs scrolling on this screen");
+         assert!(reboot.y + reboot.h <= fr.canvas.h as f32, "the page is drawn down to it");
+         app.touch(Touch::Down(0, 700.0, 2800.0), &f, 0);
+         app.touch(Touch::Move(0, 700.0, 2000.0), &f, 0);
+@@ -217,10 +218,10 @@
+         for ms in (0..3000).step_by(8) {
+             app.tick(ms);
+         }
+-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
++        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Settings));
+         assert!(y < SNUG as f32, "scrolled up into view");
+-        tap_at(&mut app, &f, &i, Action::Open(Screen::Reboot), 3000);
+-        assert_eq!(app.screen(), Screen::Reboot);
++        tap_at(&mut app, &f, &i, Action::Open(Screen::Settings), 3000);
++        assert_eq!(app.screen(), Screen::Settings);
+     }
+ 
+     /// A screen too short for the home page's rows, which scrolls well past
+--- a/crates/skyward-ui/src/app/split.rs
++++ b/crates/skyward-ui/src/app/split.rs
+@@ -12,6 +12,10 @@
+         Screen::Systems => Some(Screen::Systems),
+         Screen::Wlan | Screen::WlanPassword | Screen::WlanNetwork | Screen::WlanAdd => Some(Screen::Wlan),
+         Screen::Install | Screen::Choose(_) | Screen::Installing => Some(Screen::Install),
++        Screen::BackupCenter => Some(Screen::BackupCenter),
++        Screen::Applications | Screen::ApplicationInfo => Some(Screen::ManagementCenter),
++        Screen::ControlCenter => Some(Screen::Settings),
++        Screen::ManagementCenter => Some(Screen::ManagementCenter),
+         Screen::Backup => Some(Screen::Backup),
+         Screen::BackupJob | Screen::BackupName => Some(if of_restore { Screen::Restore } else { Screen::Backup }),
+         Screen::Restore | Screen::RestoreBackup => Some(Screen::Restore),
+--- a/crates/skyward-ui/src/app/state.rs
++++ b/crates/skyward-ui/src/app/state.rs
+@@ -118,6 +118,10 @@
+     pub reflash: Option<Reflash>,
+     /// The mount page's partitions, as the runtime last read them, or why
+     /// it could not.
++    pub applications: Result<Vec<skyward_app_records::Package>, String>,
++    pub applications_page: usize,
++    pub applications_filter: u8,
++    pub application_selected: usize,
+     pub mounts: Result<Vec<MountRow>, String>,
+     pub mount_failure: Option<MountFailure>,
+     /// Which of [`BACKUP_PARTS`] a backup takes.
+@@ -335,6 +339,10 @@
+             wallpaper_preview_error: None,
+             choosing_wallpaper_directory: false,
+             appearance_edit: None,
++            applications: Ok(Vec::new()),
++            applications_page: 0,
++            applications_filter: 0,
++            application_selected: 0,
+             mounts: Ok(Vec::new()),
+             mount_failure: None,
+             backup: [true, true, false, false, true],
+--- a/crates/skyward-ui/src/app/testing.rs
++++ b/crates/skyward-ui/src/app/testing.rs
+@@ -77,8 +77,19 @@
+ }
+ 
+ pub(super) fn tap_at(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action, now: u64) -> Vec<Effect> {
++    // Backup and restore now share an explicit home landing page. Exercise
++    // both actual taps rather than bypassing the UI with a direct action.
++    let mut route_effects = Vec::new();
++    if app.screen() == Screen::Home
++        && matches!(action, Action::Open(Screen::Backup | Screen::Restore))
++        && app.frame(f, i).hits.iter().any(|h| h.action == Action::Open(Screen::BackupCenter))
++    {
++        route_effects.extend(tap_at(app, f, i, Action::Open(Screen::BackupCenter), now));
++        app.end_turn();
++    }
+     let (x, y) = spot(app, f, i, action);
+-    let mut fx = app.touch(Touch::Down(0, x, y), f, now);
++    let mut fx = route_effects;
++    fx.extend(app.touch(Touch::Down(0, x, y), f, now));
+     fx.extend(app.touch(Touch::Up(0), f, now));
+     fx
+ }
+--- a/crates/skyward-ui/src/app/typing.rs
++++ b/crates/skyward-ui/src/app/typing.rs
+@@ -741,12 +741,12 @@
+         assert_eq!(app.screen(), Screen::Home);
+ 
+         // A row held by the first finger opens as that finger lifts.
+-        let (x, y) = spot(&mut app, &f, &i, Action::Open(Screen::Backup));
++        let (x, y) = spot(&mut app, &f, &i, Action::Open(Screen::BackupCenter));
+         app.touch(Touch::Down(0, x, y), &f, 5000);
+         tap_with(&mut app, &f, &i, 1, Action::Open(Screen::Reboot), 5010);
+         assert_eq!(app.screen(), Screen::Home);
+         app.touch(Touch::Up(0), &f, 5020);
+-        assert_eq!(app.screen(), Screen::Backup);
++        assert_eq!(app.screen(), Screen::BackupCenter);
+     }
+ 
+     #[test]
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -75,6 +75,11 @@
+         Screen::FactoryReset => reset(cx),
+         Screen::RootModules => root_modules(cx),
+         Screen::RootModuleDetail => root_module_detail(cx),
++        Screen::ControlCenter => control_center(cx),
++        Screen::Applications => applications(cx),
++        Screen::ApplicationInfo => application_info(cx),
++        Screen::BackupCenter => backup_center(cx),
++        Screen::ManagementCenter => management_center(cx),
+         Screen::Mount => mount(cx),
+         Screen::Install => install(cx),
+         Screen::Choose(place) => choose(cx, place),
+@@ -313,6 +318,43 @@
+         out.extend(hits(&first.rows, &opens));
+         y = first.bottom + t.m.card_gap;
+     }
++    let system;
++    if active.is_none() {
++        let cards = [
++            (l.pick(texts::page::INSTALL), l.among("刷入安装包与镜像", "刷入安裝包與映像", "Packages and images"), GREEN, Icon::Install, Screen::Install),
++            (l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), l.among("保存与还原数据", "儲存與還原資料", "Save and restore"), BLUE, Icon::Backup, Screen::BackupCenter),
++            (l.among("管理中心", "管理中心", "Management"), l.among("模块 · 文件 · 应用", "模組 · 檔案 · 應用", "Modules · Files · Apps"), PURPLE, Icon::Layers, Screen::ManagementCenter),
++            (l.pick(texts::page::REBOOT), l.among("选择启动目标", "選擇啟動目標", "Choose boot target"), ORANGE, Icon::Power, Screen::Reboot),
++        ];
++        let width = (t.m.w as f32 - t.m.margin * 2.0 - t.m.card_gap) / 2.0;
++        let height = t.m.dp(126.0);
++        for (index, (title, note, color, icon, screen)) in cards.into_iter().enumerate() {
++            let x = t.m.margin + (index % 2) as f32 * (width + t.m.card_gap);
++            let top = y + (index / 2) as f32 * (height + t.m.card_gap);
++            c.fill_round_rect(x, top, width, height, t.m.card_radius, t.pal.card);
++            icons::tile(&mut c, t, x + t.m.inner, top + t.m.dp(12.0), color, icon);
++            let room = width - t.m.inner * 2.0;
++            c.text_top(&f.label, title, x + t.m.inner, top + t.m.dp(70.0), t.m.label_px, t.pal.text, Some(room));
++            c.text_top(&f.body, note, x + t.m.inner, top + t.m.dp(99.0), t.m.sub_px, t.pal.subtitle, Some(room));
++            out.push(Hit { rect: Rect::new(x, top, width, height), action: Action::Open(screen) });
++        }
++        y += height * 2.0 + t.m.card_gap * 2.0;
++
++    let utility = widgets::list(&mut c, t, f, y, &[
++        Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
++        Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
++    ]);
++    out.extend(hits(&utility.rows, &[Action::Open(Screen::Mount), Action::Open(Screen::Decrypt)]));
++    y = utility.bottom + t.m.card_gap;
++    let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings];
++    let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
++    system = widgets::list_active(&mut c, t, f, y, &[
++        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
++        Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
++        Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
++    ], system_active);
++    out.extend(hits(&system.rows, &system_screens.map(Action::Open)));
++    } else {
+     let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::Decrypt];
+     let tools_active = active.and_then(|a| tool_screens.iter().position(|&s| s == a));
+     let tools = widgets::list_active(&mut c, t, f, y, &[
+@@ -327,13 +369,14 @@
+     let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
+     let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings, Screen::Reboot];
+     let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
+-    let system = widgets::list_active(&mut c, t, f, y, &[
++    system = widgets::list_active(&mut c, t, f, y, &[
+         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
+         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
+         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
+         Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
+     ], system_active);
+     out.extend(hits(&system.rows, &system_screens.map(Action::Open)));
++    }
+     // However little it holds, the page scrolls far enough to fold its bar
+     // away.
+     let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
+@@ -4340,6 +4383,129 @@
+     Frame::new(t, fit(c, t, back.bottom), out, l.among("图片预览", "圖片預覽", "Image preview"), top)
+ }
+ 
++/// Backup and restore share a landing page without changing either workflow.
++pub fn backup_center(cx: &Ctx) -> Frame {
++    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
++    let mut c = long_page(cx);
++    let top = t.m.content_top;
++    let list = widgets::list(&mut c, t, f, top, &[
++        Row::new(l.pick(texts::page::BACKUP)).icon(BLUE, Icon::Backup),
++        Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
++    ]);
++    let out = hits(&list.rows, &[Action::Open(Screen::Backup), Action::Open(Screen::Restore)]);
++    Frame::new(t, fit(c, t, list.bottom), out, l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), top)
++}
++/// Existing managers stay on their original pages.
++pub fn management_center(cx: &Ctx) -> Frame {
++    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
++    let mut c = long_page(cx);
++    let top = t.m.content_top;
++    let list = widgets::list(&mut c, t, f, top, &[
++        Row::new(l.among("模块管理", "模組管理", "Modules")).icon(PURPLE, Icon::Layers),
++        Row::new(l.among("文件管理", "檔案管理", "Files")).icon(BLUE, Icon::Folder),
++        Row::new(l.among("应用管理", "應用管理", "Applications")).icon(GREEN, Icon::Layers),
++    ]);
++    let out = hits(&list.rows, &[Action::Open(Screen::RootModules), Action::Open(Screen::Files), Action::Open(Screen::Applications)]);
++    Frame::new(t, fit(c, t, list.bottom), out, l.among("管理中心", "管理中心", "Management"), top)
++}
++
++pub fn applications(cx: &Ctx) -> Frame {
++    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
++    let mut c = long_page(cx);
++    let mut out = Vec::new();
++    let top = t.m.content_top;
++    let labels = [l.among("全部", "全部", "All"), l.among("用户", "使用者", "User"), l.among("系统", "系統", "System"), l.among("未知", "未知", "Unknown")];
++    let counts: Vec<String> = (0..4).map(|k| s.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| crate::app::application_matches(p,k)).count()).to_string()).collect();
++    let filter_rows: Vec<Row> = labels.iter().zip(&counts).enumerate().map(|(k,(label,count))| Row::new(label).trail(Trail::Value(count)).subtitle(if k == s.applications_filter as usize { "✓" } else { "" })).collect();
++    let filter = widgets::list(&mut c,t,f,top,&filter_rows);
++    out.extend(hits(&filter.rows,&[0,1,2,3].map(Action::ApplicationsFilter)));
++    let mut y=filter.bottom+t.m.card_gap;
++    match &s.applications {
++        Err(why) => y=widgets::paragraph(&mut c,t,f,y,why),
++        Ok(all) => {
++            let shown: Vec<_> = all.iter().enumerate().filter(|(_,p)| crate::app::application_matches(p,s.applications_filter)).collect();
++            let last=shown.len().saturating_sub(1)/12;
++            let page=s.applications_page.min(last);
++            let slice: Vec<_> = shown.into_iter().skip(page*12).take(12).collect();
++            let rows: Vec<Row> = slice.iter().map(|(_,p)| Row::new(p.label.as_deref().unwrap_or(&p.name)).subtitle(&p.name)).collect();
++            let list=widgets::list(&mut c,t,f,y,&rows);
++            let actions: Vec<Action> = slice.iter().map(|(index,_)| Action::ApplicationInfo(*index)).collect();
++            out.extend(hits(&list.rows,&actions)); y=list.bottom;
++            let number=format!("{} / {}",page+1,last+1);
++            y=widgets::footnote(&mut c,t,f,y,&number);
++        }
++    }
++    let controls=widgets::list(&mut c,t,f,y+t.m.card_gap,&[
++        Row::new(l.among("上一页", "上一頁", "Previous")),
++        Row::new(l.among("下一页", "下一頁", "Next")),
++        Row::new(l.among("刷新", "重新整理", "Refresh")),
++    ]);
++    out.extend(hits(&controls.rows,&[Action::ApplicationsPage(false),Action::ApplicationsPage(true),Action::RefreshApplications]));
++    let bottom=widgets::footnote(&mut c,t,f,controls.bottom,l.among("只读安装记录；未解析到名称时显示包名。", "唯讀安裝記錄；無名稱時顯示套件名。", "Read-only package records; package IDs are used when labels are unavailable."));
++    Frame::new(t,fit(c,t,bottom),out,l.among("应用管理", "應用管理", "Applications"),top)
++}
++pub fn application_info(cx: &Ctx) -> Frame {
++    let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
++    let mut c=long_page(cx);let top=t.m.content_top;let mut y=top;let mut out=Vec::new();
++    if let Some(p)=s.applications.as_ref().ok().and_then(|rows|rows.get(s.application_selected)) {
++        let facts=[("Package",p.name.clone()),("Version",p.version.clone()),("Path",p.code_path.clone())];
++        y=widgets::info_card(&mut c,t,f,y,&facts);
++        let directory=widgets::list(&mut c,t,f,y+t.m.card_gap,&[
++            Row::new(l.among("打开安装目录", "開啟安裝目錄", "Open installation directory")),
++        ]);
++        out.extend(hits(&directory.rows,&[Action::OpenApplicationDirectory]));
++        y=directory.bottom;
++    }
++    Frame::new(t,fit(c,t,y),out,l.among("应用详情", "應用詳情", "Application"),top)
++}
++
++/// The controls of the compact centre; dropdown composition is connected separately.
++pub fn control_center(cx: &Ctx) -> Frame {
++    let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
++    let mut c=page(cx);
++    if cx.band.is_none() { c.clear(t.pal.bg.with_alpha(0)); }
++    let mut out=Vec::new();
++    let top=t.m.content_top;
++    let gap=t.m.dp(8.0);
++    let width=(t.m.w as f32-t.m.margin*2.0-gap*3.0)/4.0;
++    let buttons=[
++        ("Wi-Fi",Icon::Wlan,Action::ControlWlan),
++        (l.among("截图","截圖","Screenshot"),Icon::Phone,Action::ControlScreenshot),
++        (l.among("息屏","關閉螢幕","Screen off"),Icon::Lock,Action::ControlSleep),
++        (l.pick(texts::page::SETTINGS),Icon::Gear,Action::Open(Screen::Settings)),
++    ];
++    for (k,(label,icon,action)) in buttons.into_iter().enumerate() {
++        let x=t.m.margin+k as f32*(width+gap);
++        let h=t.m.dp(98.0);
++        c.fill_round_rect(x,top,width,h,t.m.card_radius,t.pal.card);
++        let wifi_on = k == 0 && s.wlan.as_ref().is_some_and(|w| matches!(w.power, Power::On | Power::Starting));
++        let color = if k == 0 && !wifi_on { SLATE } else { BLUE };
++        let icon_x = x+(width-t.m.icon)/2.0;
++        let icon_y = top+t.m.dp(12.0);
++        if k == 1 {
++            // A capture-frame outline rather than a phone placeholder.
++            c.fill_round_rect(icon_x, icon_y, t.m.icon, t.m.icon, t.m.icon/2.0, color);
++            let inset=t.m.icon*0.25;
++            c.stroke_round_rect(icon_x+inset,icon_y+inset,t.m.icon-inset*2.0,t.m.icon-inset*2.0,t.m.dp(3.0),t.m.dp(1.6),Rgba::rgb(255,255,255));
++        } else {
++            icons::tile(&mut c,t,icon_x,icon_y,color,icon);
++        }
++        c.text_top(&f.body,label,x+t.m.dp(4.0),top+t.m.dp(69.0),t.m.sub_px,t.pal.text,Some(width-t.m.dp(8.0)));
++        out.push(Hit{rect:Rect::new(x,top,width,h),action});
++    }
++    let network = s.wlan.as_ref().map_or(l.among("Wi-Fi 不可用", "Wi-Fi 無法使用", "Wi-Fi unavailable").to_string(), |w| fmt::wlan_value(l,w).to_string());
++    let network_bottom=widgets::footnote(&mut c,t,f,top+t.m.dp(104.0),&network);
++    let light=widgets::slider_card(&mut c,t,f,network_bottom+t.m.card_gap,Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
++    out.push(Hit{rect:light.track,action:Action::Slider(Slider::Brightness)});
++    let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.card_gap,Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
++    out.push(Hit{rect:vibration.track,action:Action::Slider(Slider::Vibration)});
++    let close=widgets::list(&mut c,t,f,vibration.bottom+t.m.card_gap,&[
++        Row::new(l.among("收起控制中心", "收起控制中心", "Close control centre")),
++    ]);
++    out.extend(hits(&close.rows,&[Action::Back]));
++    Frame::new(t,fit(c,t,close.bottom),out,l.among("控制中心","控制中心","Control centre"),top)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -4411,4 +4577,4 @@
+         r.at = Some(at(0, 200, 400, false));
+         assert_eq!((0..2).map(|k| part_state(Lang::Hant, &r, k)).collect::<Vec<_>>(), ["正在還原 50%", "已驗證"]);
+     }
+-}
+\ No newline at end of file
++}
