@@ -4538,9 +4538,9 @@ pub fn control_center(cx: &Ctx) -> Frame {
 
     let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
     let mut c=page(cx);
-    if cx.band.is_none() { c.clear(t.pal.bg.with_alpha(0)); }
+    c.clear(t.pal.bg.with_alpha(0));
     let mut out=Vec::new();
-    let top=t.m.content_top;
+    let top=t.m.dp(44.0);
     let gap=t.m.dp(8.0);
     let width=(t.m.w as f32-t.m.margin*2.0-gap*3.0)/4.0;
     let buttons=[

@@ -49,7 +49,7 @@ impl App {
         let centre = self.screen() == Screen::ControlCenter;
         match ev {
             Touch::Down(id, x, y) if self.finger.is_none()
-                && y <= self.theme().m.dp(if centre && self.h as f32 / self.theme().m.dp(1.0) >= 500.0 { 120.0 } else { 32.0 })
+                && y <= self.theme().m.dp(32.0)
                 && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled)
                 && !self.charge_shown() => {
                 self.control_pull = Some((id, x, y));
@@ -964,8 +964,8 @@ mod control_centre_tests {
         app.touch(Touch::Up(0), &f, 1200);
         assert_eq!(app.screen(), Screen::ControlCenter);
         app.frame(&f, &i);
-        app.touch(Touch::Down(0, x, dp.dp(110.0)), &f, 2000);
-        app.touch(Touch::Move(0, x, dp.dp(40.0)), &f, 2100);
+        app.touch(Touch::Down(0, x, dp.dp(28.0)), &f, 2000);
+        app.touch(Touch::Move(0, x, -dp.dp(40.0)), &f, 2100);
         app.touch(Touch::Up(0), &f, 2200);
         assert_eq!(app.screen(), Screen::ControlCenter);
         app.tick(2300);
@@ -975,7 +975,7 @@ mod control_centre_tests {
     fn centre_buttons_are_below_swipe_zone() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::ControlCenter, W, H, PPD);
-        let limit = app.theme().m.dp(120.0);
+        let limit = app.theme().m.dp(32.0);
         let frame = app.frame(&f, &i);
         for action in [Action::ControlScreenshot, Action::ControlSleep, Action::Open(Screen::Settings), Action::ControlWlan] {
             let hit = frame.hits.iter().find(|h| h.action == action).unwrap();
@@ -1225,5 +1225,37 @@ mod control_size_matrix_tests {
             }
             assert_eq!(canvas.data.len(), width as usize * height as usize * 4);
         }
+    }
+}
+#[cfg(test)]
+mod control_transparency_regression {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn control_preserves_pattern_outside_and_inside_panel_in_banded_rendering() {
+        let (f, i) = (fonts(), info());
+        let mut images = Vec::new();
+        for bg in [Rgba::rgb(180, 50, 40), Rgba::rgb(30, 90, 190)] {
+            let mut app = App::new(Screen::Home, W, H, PPD);
+            let mut canvas = Canvas::filled(W, H, bg);
+            app.open(Screen::ControlCenter);
+            app.compose(&mut canvas, &f, &i, "12:00", 1000);
+            app.tick(1300);
+            app.compose(&mut canvas, &f, &i, "12:00", 1300);
+            let stable = canvas.data.clone();
+            app.compose(&mut canvas, &f, &i, "12:00", 1300);
+            assert_eq!(canvas.data, stable, "composition must not accumulate dimming");
+            let t = app.theme();
+            let frame = app.frame(&f, &i);
+            let wifi = frame.hits.iter().find(|h| h.action == Action::ControlWlan).unwrap().rect;
+            assert!(wifi.y <= t.m.dp(48.0), "controls start below status bar, not the large title");
+            let outside = ((H as usize - 20) * W as usize + W as usize / 2) * 4;
+            let inside = (t.m.dp(36.0) as usize * W as usize + W as usize / 2) * 4;
+            assert_eq!(canvas.data[outside + 3], 255, "screen remains opaque after blending");
+            assert_ne!(&canvas.data[outside..outside+3], &[0,0,0]);
+            images.push((canvas.data[outside..outside+4].to_vec(), canvas.data[inside..inside+4].to_vec()));
+        }
+        assert_ne!(images[0].0, images[1].0, "outside must retain underlying page colours");
+        assert_ne!(images[0].1, images[1].1, "panel gap must retain underlying page colours");
     }
 }

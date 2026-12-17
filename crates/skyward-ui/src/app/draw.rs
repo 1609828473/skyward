@@ -217,11 +217,12 @@ impl App {
             let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(t.m.content_top, f32::max) + t.m.dp(16.0);
             let layer = frame.canvas.clone();
             out.put(self.control_background.as_ref().expect("background prepared"), 0);
-            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha((90.0 * progress) as u8));
+            let shade = Rgba::rgb(0, 0, 0).with_alpha((60.0 * progress) as u8);
+            out.shade_rows(0, out.h, |_, _| shade);
             let offset = (-t.m.dp(48.0) * (1.0 - progress)).round() as i32;
-            let base_top = if t.m.h as f32 / t.m.dp(1.0) < 500.0 { t.m.dp(32.0) } else { t.m.content_top - t.m.dp(24.0) };
+            let base_top = t.m.dp(32.0);
             let panel_top = base_top + offset as f32;
-            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg);
+            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg.with_alpha(175));
             // Only composite rows held in this frame; short screens can have
             // a control page taller than the display, especially with an offset.
             let held = layer.held();
