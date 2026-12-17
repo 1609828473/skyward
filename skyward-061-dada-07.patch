@@ -97,6 +97,7 @@ diff --git a/crates/skyward-app-records/lib.rs b/crates/skyward-app-records/lib.
  }
 \ No newline at end of file
 diff --git a/crates/skyward-app-records/query.rs b/crates/skyward-app-records/query.rs
+new file mode 100644
 --- /dev/null
 +++ b/crates/skyward-app-records/query.rs
 @@ -0,0 +1,34 @@
@@ -430,6 +431,7 @@ diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
 +    }
 +}
 diff --git a/crates/skyward-ui/src/app/control_transition.rs b/crates/skyward-ui/src/app/control_transition.rs
+new file mode 100644
 --- /dev/null
 +++ b/crates/skyward-ui/src/app/control_transition.rs
 @@ -0,0 +1,61 @@

@@ -1,6 +1,6 @@
 {
   "branch": "port/upstream-0.6.1-dada",
-  "patch_sha256": "e9c985a0c64ff9487c5f464794d2ec8e5862a8de7f9eefff05d0c6b079957c55",
+  "patch_sha256": "8222ef6b17b81f128769eb45ed815133395eb494e0f747bb350b96ff1f235ecd",
   "files": [
     {
       "path": "crates/skyward/src/ui.rs",
