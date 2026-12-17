@@ -1,0 +1,1458 @@
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -3091,7 +3091,7 @@
+                     let mut bytes = Vec::new();
+                     file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+                     let mut rows=skyward_app_records::parse(&bytes)?;
+-                    rows.sort_by(|a,b| a.name.cmp(&b.name));
++                    skyward_app_records::sort_recent(&mut rows);
+                     Ok(rows)
+                 })().map_err(|e|format!("{e:#}"));
+                 self.app.applications_loaded(result);
+diff --git a/crates/skyward-app-records/lib.rs b/crates/skyward-app-records/lib.rs
+--- a/crates/skyward-app-records/lib.rs
++++ b/crates/skyward-app-records/lib.rs
+@@ -1,5 +1,6 @@
+ //! Read-only package records. No installation or removal operations.
+ mod abx;
++pub mod query;
+ 
+ 
+ 
+@@ -16,10 +17,18 @@
+     pub version: String,
+     pub code_path: String,
+     pub category: Category,
++    pub installed_ms: Option<u64>,
++    pub updated_ms: Option<u64>,
+ }
+ const MAX_BYTES: usize = 16 * 1024 * 1024;
+ fn number(value: &str) -> Option<u64> {
+     if let Some(hex) = value.strip_prefix("0x") { u64::from_str_radix(hex, 16).ok() } else { value.parse().ok() }
++}
++// Modern descriptive fields use decimal milliseconds; legacy it/ut use hex.
++fn timestamp(attrs: &BTreeMap<String, String>, modern: &str, legacy: &str) -> Option<u64> {
++    attrs.get(modern).and_then(|s|s.parse::<u64>().ok())
++        .or_else(||attrs.get(legacy).and_then(|s|u64::from_str_radix(s.trim_start_matches("0x"),16).ok()))
++        .filter(|value|*value > 0 && *value <= 32_503_680_000_000)
+ }
+ fn package(attrs: &BTreeMap<String,String>, protected: &BTreeSet<String>) -> Result<Package> {
+     let name = attrs.get("name").cloned().unwrap_or_default();
+@@ -30,7 +39,7 @@
+     let system_path = safe && ["/system/","/system_ext/","/product/","/vendor/","/odm/","/oem/","/apex/"].iter().any(|root|code_path.starts_with(root));
+     let category = if protected.contains(&name) || system_path || flags.is_some_and(|v|v & 129 != 0) { Category::System }
+         else if safe && code_path.starts_with("/data/app/") && flags.is_some() { Category::User } else { Category::Unknown };
+-    Ok(Package { name, label: None, version: attrs.get("version").cloned().unwrap_or_default(), code_path, category })
++    Ok(Package { name, label: None, version: attrs.get("version").cloned().unwrap_or_default(), code_path, category, installed_ms: timestamp(attrs,"first-install-time","it"), updated_ms: timestamp(attrs,"last-update-time","ut") })
+ }
+ /// Parse package XML, decoding ABX when its header is present.
+ pub fn parse(data: &[u8]) -> Result<Vec<Package>> {
+@@ -67,6 +76,10 @@
+     for attrs in records {let row=package(&attrs,&protected)?;ensure!(seen.insert(row.name.clone()),"duplicate package");result.push(row);}
+     result.sort_by(|a,b|a.name.cmp(&b.name));Ok(result)
+ }
++/// Known install dates first, newest first, with a deterministic package tie-break.
++pub fn sort_recent(rows: &mut [Package]) {
++    rows.sort_by(|a,b| b.installed_ms.cmp(&a.installed_ms).then_with(||a.name.cmp(&b.name)));
++}
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -80,4 +93,35 @@
+     #[test] fn missing_flags_stays_unknown() {
+         assert_eq!(parse(br#"<packages><package name="com.test" codePath="/data/app/test"/></packages>"#).unwrap()[0].category,Category::Unknown);
+     }
++}
++#[cfg(test)]
++mod time_tests {
++    use super::*;
++    #[test]
++    fn legacy_times_are_hex_and_modern_times_decimal() {
++        let rows=parse(br#"<packages><package name="com.example" codePath="/data/app/a" publicFlags="0" it="100" ut="200"/></packages>"#).unwrap();
++        assert_eq!(rows[0].installed_ms,Some(256));
++        assert_eq!(rows[0].updated_ms,Some(512));
++        let rows=parse(br#"<packages><package name="com.example" first-install-time="100" last-update-time="200" it="fff"/></packages>"#).unwrap();
++        assert_eq!(rows[0].installed_ms,Some(100));
++        assert_eq!(rows[0].updated_ms,Some(200));
++    }
++    #[test]
++    fn invalid_times_are_not_invented() {
++        let rows=parse(br#"<packages><package name="com.example" it="oops" ut="0"/></packages>"#).unwrap();
++        assert_eq!(rows[0].installed_ms,None);
++        assert_eq!(rows[0].updated_ms,None);
++    }
++}
++
++#[cfg(test)]
++mod ordering_tests {
++    use super::*;
++    #[test]
++    fn recent_order_preserves_unknown_entries_and_breaks_ties() {
++        let mut rows=parse(br#"<packages><package name="com.z" first-install-time="200"/><package name="com.unknown"/><package name="com.a" first-install-time="200"/><package name="com.old" first-install-time="100"/></packages>"#).unwrap();
++        sort_recent(&mut rows);
++        let names:Vec<_>=rows.iter().map(|p|p.name.as_str()).collect();
++        assert_eq!(names,["com.a","com.z","com.old","com.unknown"]);
++    }
+ }
+\ No newline at end of file
+diff --git a/crates/skyward-app-records/query.rs b/crates/skyward-app-records/query.rs
+--- /dev/null
++++ b/crates/skyward-app-records/query.rs
+@@ -0,0 +1,34 @@
++//! Pure application-list filtering; does not read or change Android files.
++use crate::{Category, Package};
++
++/// Search package ID and available application name, retaining original indices.
++/// Original indices let details refer to the correct package after filtering.
++pub fn matching_indices(rows: &[Package], category: u8, query: &str) -> Vec<usize> {
++    let query = query.trim().to_lowercase();
++    rows.iter().enumerate().filter_map(|(index, package)| {
++        let category_matches = match category {
++            1 => package.category == Category::User,
++            2 => package.category == Category::System,
++            3 => package.category == Category::Unknown,
++            _ => true,
++        };
++        let text_matches = query.is_empty()
++            || package.name.to_lowercase().contains(&query)
++            || package.label.as_ref().is_some_and(|label| label.to_lowercase().contains(&query));
++        (category_matches && text_matches).then_some(index)
++    }).collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn filtering_retains_original_indices_and_supports_names() {
++        let mut rows = crate::parse(br#"<packages><package name="com.alpha" codePath="/system/app/a"/><package name="com.beta" codePath="/data/app/b" publicFlags="0"/></packages>"#).unwrap();
++        rows[1].label = Some("示例应用".into());
++        assert_eq!(matching_indices(&rows, 1, " COM.BETA "), vec![1]);
++        assert_eq!(matching_indices(&rows, 0, "示例"), vec![1]);
++        assert!(matching_indices(&rows, 2, "beta").is_empty());
++        assert_eq!(matching_indices(&rows, 0, ""), vec![0, 1]);
++    }
++}
+diff --git a/crates/skyward-ui/locales/de.toml b/crates/skyward-ui/locales/de.toml
+--- a/crates/skyward-ui/locales/de.toml
++++ b/crates/skyward-ui/locales/de.toml
+@@ -582,6 +582,8 @@
+ fix = "Zum Reparieren schieben"
+ switch_and_reboot = "Zum Wechseln und Neustarten schieben"
+ remove = "Zum Entfernen schieben"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Startseite"
+diff --git a/crates/skyward-ui/locales/en.toml b/crates/skyward-ui/locales/en.toml
+--- a/crates/skyward-ui/locales/en.toml
++++ b/crates/skyward-ui/locales/en.toml
+@@ -670,6 +670,8 @@
+ 
+ # What pages are called, both on the rows that open them and in their own
+ # titles.
++open_directory = "Slide to open directory"
++
+ [page]
+ home = "Home"
+ wlan = "Wi-Fi"
+diff --git a/crates/skyward-ui/locales/es.toml b/crates/skyward-ui/locales/es.toml
+--- a/crates/skyward-ui/locales/es.toml
++++ b/crates/skyward-ui/locales/es.toml
+@@ -587,6 +587,8 @@
+ fix = "Desliza para corregir"
+ switch_and_reboot = "Desliza para cambiar y reiniciar"
+ remove = "Desliza para quitar"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Inicio"
+diff --git a/crates/skyward-ui/locales/fr.toml b/crates/skyward-ui/locales/fr.toml
+--- a/crates/skyward-ui/locales/fr.toml
++++ b/crates/skyward-ui/locales/fr.toml
+@@ -587,6 +587,8 @@
+ fix = "Glisser pour corriger"
+ switch_and_reboot = "Glisser pour basculer et redémarrer"
+ remove = "Glisser pour supprimer"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Accueil"
+diff --git a/crates/skyward-ui/locales/id.toml b/crates/skyward-ui/locales/id.toml
+--- a/crates/skyward-ui/locales/id.toml
++++ b/crates/skyward-ui/locales/id.toml
+@@ -577,6 +577,8 @@
+ fix = "Geser untuk perbaiki"
+ switch_and_reboot = "Geser untuk beralih dan mulai ulang"
+ remove = "Geser untuk hapus"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Beranda"
+diff --git a/crates/skyward-ui/locales/it.toml b/crates/skyward-ui/locales/it.toml
+--- a/crates/skyward-ui/locales/it.toml
++++ b/crates/skyward-ui/locales/it.toml
+@@ -587,6 +587,8 @@
+ fix = "Scorri per correggere"
+ switch_and_reboot = "Scorri per cambiare e riavviare"
+ remove = "Scorri per rimuovere"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Home"
+diff --git a/crates/skyward-ui/locales/ja.toml b/crates/skyward-ui/locales/ja.toml
+--- a/crates/skyward-ui/locales/ja.toml
++++ b/crates/skyward-ui/locales/ja.toml
+@@ -577,6 +577,8 @@
+ fix = "スライドして修復"
+ switch_and_reboot = "スライドして切り替えと再起動"
+ remove = "スライドして削除"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "ホーム"
+diff --git a/crates/skyward-ui/locales/pl.toml b/crates/skyward-ui/locales/pl.toml
+--- a/crates/skyward-ui/locales/pl.toml
++++ b/crates/skyward-ui/locales/pl.toml
+@@ -592,6 +592,8 @@
+ fix = "Przesuń, aby naprawić"
+ switch_and_reboot = "Przesuń: przełącz i zrestartuj"
+ remove = "Przesuń, aby usunąć"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Ekran główny"
+diff --git a/crates/skyward-ui/locales/pt-BR.toml b/crates/skyward-ui/locales/pt-BR.toml
+--- a/crates/skyward-ui/locales/pt-BR.toml
++++ b/crates/skyward-ui/locales/pt-BR.toml
+@@ -587,6 +587,8 @@
+ fix = "Deslize para corrigir"
+ switch_and_reboot = "Deslize para trocar e reiniciar"
+ remove = "Deslize para remover"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Início"
+diff --git a/crates/skyward-ui/locales/ru.toml b/crates/skyward-ui/locales/ru.toml
+--- a/crates/skyward-ui/locales/ru.toml
++++ b/crates/skyward-ui/locales/ru.toml
+@@ -592,6 +592,8 @@
+ fix = "Свайп для исправления"
+ switch_and_reboot = "Свайп для переключения и перезагрузки"
+ remove = "Свайп для удаления"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Главная"
+diff --git a/crates/skyward-ui/locales/tr.toml b/crates/skyward-ui/locales/tr.toml
+--- a/crates/skyward-ui/locales/tr.toml
++++ b/crates/skyward-ui/locales/tr.toml
+@@ -582,6 +582,8 @@
+ fix = "Düzeltmek için kaydırın"
+ switch_and_reboot = "Geçip yeniden başlatmak için kaydırın"
+ remove = "Kaldırmak için kaydırın"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Ana sayfa"
+diff --git a/crates/skyward-ui/locales/uk.toml b/crates/skyward-ui/locales/uk.toml
+--- a/crates/skyward-ui/locales/uk.toml
++++ b/crates/skyward-ui/locales/uk.toml
+@@ -592,6 +592,8 @@
+ fix = "Проведіть, щоб виправити"
+ switch_and_reboot = "Проведіть, щоб перемкнути й перезапустити"
+ remove = "Проведіть, щоб видалити"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Головна"
+diff --git a/crates/skyward-ui/locales/vi.toml b/crates/skyward-ui/locales/vi.toml
+--- a/crates/skyward-ui/locales/vi.toml
++++ b/crates/skyward-ui/locales/vi.toml
+@@ -582,6 +582,8 @@
+ fix = "Trượt để sửa"
+ switch_and_reboot = "Trượt để chuyển và khởi động lại"
+ remove = "Trượt để gỡ"
++
++open_directory = "Open module directory"
+ 
+ [page]
+ home = "Trang chủ"
+diff --git a/crates/skyward-ui/locales/zh-Hans.toml b/crates/skyward-ui/locales/zh-Hans.toml
+--- a/crates/skyward-ui/locales/zh-Hans.toml
++++ b/crates/skyward-ui/locales/zh-Hans.toml
+@@ -577,6 +577,8 @@
+ fix = "滑动以修复"
+ switch_and_reboot = "滑动以切换并重启"
+ remove = "滑动以删除"
++
++open_directory = "滑动以访问目录"
+ 
+ [page]
+ home = "主页"
+diff --git a/crates/skyward-ui/locales/zh-Hant.toml b/crates/skyward-ui/locales/zh-Hant.toml
+--- a/crates/skyward-ui/locales/zh-Hant.toml
++++ b/crates/skyward-ui/locales/zh-Hant.toml
+@@ -577,6 +577,8 @@
+ fix = "滑動以修復"
+ switch_and_reboot = "滑動以切換並重新啟動"
+ remove = "滑動以刪除"
++
++open_directory = "滑動以開啟目錄"
+ 
+ [page]
+ home = "主頁"
+diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -14,6 +14,8 @@
+                 self.say(l.among("此设备未配置 Wi-Fi", "此裝置未設定 Wi-Fi", "Wi-Fi is not configured"), now);
+             }
+             Action::ControlSleep => {
++                self.control_transition = None;
++                self.control_background = None;
+                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+                     self.end_turn();
+                     self.backdrop = None;
+@@ -24,6 +26,8 @@
+                 self.sleep(now);
+             }
+             Action::ControlScreenshot => {
++                self.control_transition = None;
++                self.control_background = None;
+                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+                     self.end_turn();
+                     self.backdrop = None;
+@@ -129,6 +133,12 @@
+                 if let Some(m) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module))
+                     && m.problem.is_none() && !m.pending_update && !m.pending_removal
+                 { return vec![Effect::SetRootModule { expected: m.clone(), enabled: m.disabled }]; }
++            }
++            Action::SearchApplications => {
++                self.state.application_search = true;
++                self.state.search.clear();
++                self.state.layer = Layer::Letters;
++                self.open(Screen::Search);
+             }
+             Action::OpenApplicationDirectory => {
+                 if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) {
+@@ -162,12 +172,29 @@
+                 self.open(Screen::ApplicationInfo);
+             }
+             Action::RefreshRootModules => return vec![Effect::ReadRootModules],
++            Action::AskRootModuleDirectory => {
++                self.state.confirm = 0.0;
++                self.state.root_module_directory_confirm = true;
++                self.refresh();
++            }
++            Action::OpenRootModuleDirectory => {
++                if let Some(module) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module)) {
++                    let path = format!("/data/adb/modules/{}", module.directory);
++                    self.state.files = Folder::new(&path);
++                    self.state.ticked = None;
++                    self.state.clip = None;
++                    self.state.folder_menu = false;
++                    self.open(Screen::Files);
++                    return vec![Effect::ReadDir(path)];
++                }
++            }
+             Action::RootModuleDetail(index) => {
+                 self.state.remove_root_module = None;
+                 self.state.selected_root_module = index;
+                 self.open(Screen::RootModuleDetail);
+             }
+             Action::Open(s) => {
++                if s == Screen::Search { self.state.application_search = false; }
+                 if s == Screen::Search && self.screen() == Screen::Home && !self.split_active() {
+                     // The bar moves up from where it stands unfolded: a
+                     // page easing there for the keys gets there at once.
+@@ -910,6 +937,11 @@
+             }
+             Cap::Show(layer) => self.state.layer = layer,
+             Cap::Enter => match self.screen() {
++                Screen::Search if self.state.application_search => {
++                    if let Some(index) = self.state.applications.as_ref().ok().and_then(|rows| skyward_app_records::query::matching_indices(rows, self.state.applications_filter, &self.state.search).first().copied()) {
++                        return self.act(Action::ApplicationInfo(index), now);
++                    }
++                }
+                 Screen::Search => {
+                     if let Some(first) = search::find_on(&self.state.search, l, |screen| self.state.offers(screen)).first() {
+                         return self.act(Action::Open(first.screen), now);
+@@ -1082,6 +1114,12 @@
+                     self.say(l.pick(texts::toast::DECRYPT_TO_RESTORE), now);
+                 } else {
+                     fx.push(restore);
++                }
++            }
++            Confirm::OpenRootModuleDirectory => {
++                if self.screen() == Screen::RootModuleDetail {
++                    self.state.root_module_directory_confirm = false;
++                    fx.extend(self.act(Action::OpenRootModuleDirectory, now));
+                 }
+             }
+             Confirm::RemoveRootModule => {
+@@ -1224,3 +1262,25 @@
+         assert_eq!(app.state.search, "q");
+     }
+ }
++
++#[cfg(test)]
++mod application_search_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn cancel_application_search_returns_to_list() {
++        let mut app=App::new(Screen::Applications,W,H,PPD);
++        app.act(Action::SearchApplications,1000);
++        assert_eq!(app.screen(),Screen::Search);
++        assert!(app.state.application_search);
++        app.act(Action::CloseSearch,2000);
++        assert_eq!(app.screen(),Screen::Applications);
++    }
++    #[test]
++    fn home_search_resets_application_search_mode() {
++        let mut app=App::new(Screen::Home,W,H,PPD);
++        app.state.application_search=true;
++        app.act(Action::Open(Screen::Search),1000);
++        assert!(!app.state.application_search);
++    }
++}
+diff --git a/crates/skyward-ui/src/app/control_transition.rs b/crates/skyward-ui/src/app/control_transition.rs
+--- /dev/null
++++ b/crates/skyward-ui/src/app/control_transition.rs
+@@ -0,0 +1,61 @@
++//! Independent, reversible control-centre transition. No navigation or I/O.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct ControlTransition {
++    start: u64,
++    from: f32,
++    to: f32,
++    duration: u64,
++}
++impl ControlTransition {
++    pub fn opening(now: u64) -> Self {
++        Self { start: now, from: 0.0, to: 1.0, duration: 180 }
++    }
++    pub fn closing(self, now: u64) -> Self {
++        let from = self.progress(now);
++        Self { start: now, from, to: 0.0, duration: (140.0 * from).ceil().max(1.0) as u64 }
++    }
++    pub fn progress(self, now: u64) -> f32 {
++        let t = (now.saturating_sub(self.start) as f32 / self.duration as f32).clamp(0.0, 1.0);
++        let eased = 1.0 - (1.0 - t).powi(3);
++        self.from + (self.to - self.from) * eased
++    }
++    pub fn finished(self, now: u64) -> bool {
++        now.saturating_sub(self.start) >= self.duration
++    }
++    pub fn is_closing(self) -> bool { self.to == 0.0 }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn opening_is_bounded_and_finishes() {
++        let transition = ControlTransition::opening(100);
++        assert_eq!(transition.progress(50), 0.0);
++        assert_eq!(transition.progress(100), 0.0);
++        let mut before = 0.0;
++        for time in 100..=400 {
++            let progress = transition.progress(time);
++            assert!((0.0..=1.0).contains(&progress));
++            assert!(progress >= before);
++            before = progress;
++        }
++        assert!(!transition.finished(279));
++        assert!(transition.finished(280));
++        assert_eq!(transition.progress(280), 1.0);
++    }
++    #[test]
++    fn reversal_is_continuous_and_closes() {
++        let opening = ControlTransition::opening(100);
++        let closing = opening.closing(145);
++        assert_eq!(closing.progress(145), opening.progress(145));
++        assert!(closing.is_closing());
++        assert_eq!(closing.progress(400), 0.0);
++        assert!(closing.finished(400));
++    }
++    #[test]
++    fn immediate_close_does_not_divide_by_zero() {
++        let closing = ControlTransition::opening(100).closing(100);
++        assert_eq!(closing.progress(100), 0.0);
++        assert!(closing.finished(101));
++    }
++}
+diff --git a/crates/skyward-ui/src/app/draw.rs b/crates/skyward-ui/src/app/draw.rs
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -206,6 +206,10 @@
+     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
+         if self.screen() == Screen::ControlCenter && !self.split_active() {
+             let t = self.theme();
++            if self.control_background.is_none() && self.control_transition.is_none() {
++                self.control_transition = Some(ControlTransition::opening(now));
++            }
++            let progress = self.control_transition.map_or(1.0, |transition| transition.progress(now));
+             if self.control_background.as_ref().is_none_or(|image| image.w != out.w || image.h != out.h) {
+                 self.control_background = Some(out.clone());
+             }
+@@ -213,10 +217,15 @@
+             let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(t.m.content_top, f32::max) + t.m.dp(16.0);
+             let layer = frame.canvas.clone();
+             out.put(self.control_background.as_ref().expect("background prepared"), 0);
+-            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha(90));
+-            let panel_top = t.m.content_top - t.m.dp(24.0);
+-            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - panel_top, t.m.dp(28.0), t.pal.bg);
+-            out.overlay_rows(&layer, 0, layer.h as i32, 0);
++            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha((90.0 * progress) as u8));
++            let offset = (-t.m.dp(48.0) * (1.0 - progress)).round() as i32;
++            let base_top = if t.m.h as f32 / t.m.dp(1.0) < 500.0 { t.m.dp(32.0) } else { t.m.content_top - t.m.dp(24.0) };
++            let panel_top = base_top + offset as f32;
++            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg);
++            // Only composite rows held in this frame; short screens can have
++            // a control page taller than the display, especially with an offset.
++            let held = layer.held();
++            out.overlay_rows(&layer, held.start as i32, held.end as i32, offset + held.start as i32);
+             widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
+             if self.toast.as_ref().is_some_and(|message| now >= message.1) {
+                 self.toast = None;
+@@ -228,6 +237,7 @@
+             return;
+         }
+         self.control_background = None;
++        self.control_transition = None;
+         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
+         if charge < 1.0 {
+             self.compose_page(out, f, info, clock, now);
+@@ -630,7 +640,11 @@
+             }
+         }
+         if let Some((p, top)) = strip {
+-            out.put(&p.canvas, top.round() as i32);
++            if self.state.wallpaper.is_some() {
++                out.overlay_rows(&p.canvas, 0, p.canvas.h as i32, top.round() as i32);
++            } else {
++                out.put(&p.canvas, top.round() as i32);
++            }
+             shine(out, Group::Strip);
+         }
+         if let Some(d) = &frame.dock {
+@@ -1077,3 +1091,45 @@
+         assert_eq!(top(&screen), Some(home.ceil()));
+     }
+ }
++#[cfg(test)]
++mod pinned_wallpaper_page_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn files_page_pinned_strip_keeps_wallpaper_pixels_when_scrolled() {
++        let (f, i) = (fonts(), info());
++        let mut bytes = Vec::new();
++        {
++            let mut encoder = png::Encoder::new(&mut bytes, 2, 2);
++            encoder.set_color(png::ColorType::Rgba);
++            encoder.set_depth(png::BitDepth::Eight);
++            encoder.write_header().unwrap().write_image_data(&[31, 83, 147, 255].repeat(4)).unwrap();
++        }
++        for dark in [false, true] {
++            let mut app = App::new(Screen::Files, W, H, PPD);
++            app.state.dark = dark;
++            app.state.wallpaper = Some(crate::wallpaper::Wallpaper::decode(&bytes, (W, H)).unwrap());
++            app.set_files("/sdcard".into(), Ok((0..60).map(|n| entry(&format!("file{n}.txt"), FileKind::File)).collect()), LISTED);
++            let mut out = Canvas::new(W, H);
++            for offset in [0.0, 300.0] {
++                app.top_mut().1 = offset;
++                app.refresh();
++                let theme = app.theme();
++                let pinned = app.frame(&f, &i).pinned.as_ref().unwrap();
++                let top = pinned_top(&theme, pinned, offset).round() as i32;
++                // The path strip's margin is transparent, outside text and hit decorations.
++                let x = 1usize;
++                let row = pinned.canvas.h as usize / 2;
++                let index = (row * W as usize + x) * 4;
++                assert_eq!(pinned.canvas.data[index + 3], 0);
++                app.compose(&mut out, &f, &i, "12:00", 2000);
++                let y = top + row as i32;
++                assert!(y >= 0 && y < H as i32);
++                let pixel = ((y as usize * W as usize) + x) * 4;
++                let mut background = Canvas::new(W, H);
++                app.state.wallpaper.as_ref().unwrap().paint_page(&mut background, crate::files::page(&theme), app.state.appearance.overlay, H);
++                assert_eq!(&out.data[pixel..pixel + 4], &background.data[pixel..pixel + 4], "dark={dark}, offset={offset}");
++            }
++        }
++    }
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/app/entry.rs b/crates/skyward-ui/src/app/entry.rs
+--- a/crates/skyward-ui/src/app/entry.rs
++++ b/crates/skyward-ui/src/app/entry.rs
+@@ -218,7 +218,7 @@
+     #[test]
+     fn a_text_file_opens_to_edit_and_saves_what_was_typed() {
+         let (f, i) = (fonts(), info());
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         tap(&mut app, &f, &i, Action::Open(Screen::Files));
+         app.set_files("/data/adb".into(), Ok(vec![entry("run.sh", FileKind::File)]), LISTED);
+         assert_eq!(tap(&mut app, &f, &i, Action::OpenEntry(0)), vec![Effect::OpenText("/data/adb/run.sh".into())]);
+@@ -266,7 +266,7 @@
+ 
+     /// The editor on a file holding "a", with "b" typed at its start.
+     fn changed(f: &Fonts, i: &DeviceInfo) -> App {
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         tap(&mut app, f, i, Action::Open(Screen::Files));
+         app.set_files("/tmp".into(), Ok(vec![entry("a.txt", FileKind::File)]), LISTED);
+         app.text_opened(f, "/tmp/a.txt".into(), Ok(Some(b"a".to_vec())), 0);
+diff --git a/crates/skyward-ui/src/app/input.rs b/crates/skyward-ui/src/app/input.rs
+--- a/crates/skyward-ui/src/app/input.rs
++++ b/crates/skyward-ui/src/app/input.rs
+@@ -49,7 +49,7 @@
+         let centre = self.screen() == Screen::ControlCenter;
+         match ev {
+             Touch::Down(id, x, y) if self.finger.is_none()
+-                && y <= self.theme().m.dp(if centre { 120.0 } else { 32.0 })
++                && y <= self.theme().m.dp(if centre && self.h as f32 / self.theme().m.dp(1.0) >= 500.0 { 120.0 } else { 32.0 })
+                 && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled)
+                 && !self.charge_shown() => {
+                 self.control_pull = Some((id, x, y));
+@@ -95,11 +95,21 @@
+             if outside {
+                 self.end_turn();
+                 let effects = self.act(Action::Back, now);
+-                self.control_background = None;
+                 self.finger = Some(id);
+                 self.drag = Drag::Held;
+                 return effects;
+             }
++        }
++        // Controls keep their resting hit rectangles; do not activate them while moving.
++        if self.screen() == Screen::ControlCenter
++            && self.control_transition.is_some_and(|transition| !transition.finished(now))
++        {
++            match ev {
++                Touch::Down(id, ..) => { self.finger = Some(id); self.drag = Drag::Held; }
++                Touch::Up(id) if self.finger == Some(id) => { self.finger = None; self.drag = Drag::Idle; }
++                _ => (),
++            }
++            return Vec::new();
+         }
+         // A finger on the glass puts the keys' light out, whatever a key
+         // held down was doing comes to nothing, and a page sliding comes to
+@@ -489,6 +499,11 @@
+         // answers. A pinned strip answers where it shows, over the rows
+         // beneath it, and so does a docked one.
+         let fr = self.frame.as_ref()?;
++        // The overlay has its own controls, not the underlying page's back button.
++        if self.screen() == Screen::ControlCenter && !self.split_active() {
++            return fr.hits.iter().find(|hit| hit.rect.contains(x, y))
++                .map(|hit| (hit.action, hit.rect));
++        }
+         let back = widgets::back_rect(t);
+         let strip = fr.pinned.as_ref().map(|p| (p, pinned_top(t, p, scroll)));
+         let on_strip = strip.filter(|&(p, top)| y >= top && y < top + p.canvas.h as f32);
+@@ -952,6 +967,8 @@
+         app.touch(Touch::Down(0, x, dp.dp(110.0)), &f, 2000);
+         app.touch(Touch::Move(0, x, dp.dp(40.0)), &f, 2100);
+         app.touch(Touch::Up(0), &f, 2200);
++        assert_eq!(app.screen(), Screen::ControlCenter);
++        app.tick(2300);
+         assert_eq!(app.screen(), Screen::Home);
+     }
+     #[test]
+@@ -1026,7 +1043,7 @@
+     use super::*;
+     use crate::app::testing::*;
+     fn package(path: &str) -> skyward_app_records::Package {
+-        skyward_app_records::Package { name: "com.example.app".into(), label: None, version: "1".into(), code_path: path.into(), category: skyward_app_records::Category::User }
++        skyward_app_records::Package { name: "com.example.app".into(), label: None, version: "1".into(), code_path: path.into(), category: skyward_app_records::Category::User, installed_ms: None, updated_ms: None }
+     }
+     #[test]
+     fn apk_path_opens_parent_and_resets_file_selection() {
+@@ -1060,9 +1077,11 @@
+         let bottom=app.frame(&f,&i).hits.iter().map(|h|h.rect.y+h.rect.h).fold(0.0,f32::max);
+         let y=bottom+app.theme().m.dp(24.0);
+         app.touch(Touch::Down(0,W as f32/2.0,y),&f,1000);
++        assert_eq!(app.screen(),Screen::ControlCenter);
++        app.touch(Touch::Up(0),&f,1010);
++        app.tick(1200);
+         assert_eq!(app.screen(),Screen::Home);
+-        app.touch(Touch::Up(0),&f,1010);
+-        assert_eq!(app.screen(),Screen::Home);
++        assert!(app.control_transition.is_none());
+     }
+     #[test]
+     fn repeated_composition_does_not_accumulate_background_dimming() {
+@@ -1080,3 +1099,131 @@
+         assert!(app.control_background.is_none());
+     }
+ }
++
++
++#[cfg(test)]
++mod control_transition_integration_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn moving_controls_ignore_touches_and_release_does_not_change_wifi() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        app.state.wlan = Some(Wlan::default());
++        let mut canvas = Canvas::new(W, H);
++        app.compose(&mut canvas, &f, &i, "12:00", 1000);
++        app.open(Screen::ControlCenter);
++        app.compose(&mut canvas, &f, &i, "12:00", 2000);
++        let rect = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::ControlWlan).unwrap().rect;
++        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
++        assert!(app.touch(Touch::Down(4, x, y), &f, 2040).is_empty());
++        app.tick(2200);
++        assert!(app.touch(Touch::Up(4), &f, 2210).is_empty());
++        assert!(matches!(app.state.wlan.as_ref().unwrap().power, Power::Off));
++    }
++    #[test]
++    fn closing_waits_for_animation_and_consumes_late_release() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        let mut canvas = Canvas::new(W, H);
++        app.compose(&mut canvas, &f, &i, "12:00", 1000);
++        app.open(Screen::ControlCenter);
++        app.compose(&mut canvas, &f, &i, "12:00", 2000);
++        app.touch(Touch::Down(7, 0.0, H as f32 - 1.0), &f, 2050);
++        assert_eq!(app.screen(), Screen::ControlCenter);
++        app.tick(2300);
++        assert_eq!(app.screen(), Screen::Home);
++        assert!(app.touch(Touch::Up(7), &f, 2310).is_empty());
++        assert_eq!(app.screen(), Screen::Home);
++    }
++    #[test]
++    fn short_screen_composition_only_reads_held_rows() {
++        let (f, i) = (fonts(), info());
++        let height = 400;
++        let mut app = App::new(Screen::Home, W, height, PPD);
++        let mut canvas = Canvas::new(W, height);
++        app.compose(&mut canvas, &f, &i, "12:00", 1000);
++        app.open(Screen::ControlCenter);
++        for now in [2000, 2040, 2100, 2180] {
++            app.compose(&mut canvas, &f, &i, "12:00", now);
++        }
++        app.tick(2200);
++        assert!(app.control_transition.is_none());
++    }
++}
++
++#[cfg(test)]
++mod control_size_matrix_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn compact_controls_accept_touches_without_cross_changing_sliders() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, 720, 400, 2.0);
++        app.state.wlan = Some(Wlan::default());
++        app.open(Screen::ControlCenter);
++        let mut canvas = Canvas::new(720, 400);
++        app.compose(&mut canvas, &f, &i, "12:00", 1000);
++        app.tick(1300);
++        for (number, which) in [Slider::Brightness, Slider::Vibration].into_iter().enumerate() {
++            let before_brightness = app.state.brightness;
++            let before_vibration = app.state.vibration;
++            let rect = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Slider(which)).unwrap().rect;
++            let now = 2000 + number as u64 * 1000;
++            app.touch(Touch::Down(0, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), &f, now);
++            app.touch(Touch::Move(0, rect.x + rect.w - 1.0, rect.y + rect.h / 2.0), &f, now + 30);
++            app.touch(Touch::Up(0), &f, now + 60);
++            match which {
++                Slider::Brightness => {
++                    assert!(app.state.brightness > before_brightness);
++                    assert_eq!(app.state.vibration, before_vibration);
++                }
++                Slider::Vibration => {
++                    assert!(app.state.vibration > before_vibration);
++                    assert_eq!(app.state.brightness, before_brightness);
++                }
++                _ => unreachable!(),
++            }
++        }
++        let rect = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::ControlWlan).unwrap().rect;
++        app.touch(Touch::Down(0, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), &f, 5000);
++        let effects = app.touch(Touch::Up(0), &f, 5100);
++        assert!(effects.contains(&Effect::Wlan(true)));
++    }
++
++    #[test]
++    fn control_sliders_are_reachable_in_short_and_landscape_viewports() {
++        let (f, i) = (fonts(), info());
++        for (width, height) in [(720, 400), (1600, 720)] {
++            let mut app = App::new(Screen::Home, width, height, 2.0);
++            app.open(Screen::ControlCenter);
++            let frame = app.frame(&f, &i);
++            for action in [Action::Slider(Slider::Brightness), Action::Slider(Slider::Vibration)] {
++                let rect = frame.hits.iter().find(|h| h.action == action).unwrap().rect;
++                assert!(rect.y >= 0.0 && rect.y + rect.h <= height as f32,
++                    "{width}x{height}: {action:?} outside viewport: {rect:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn control_composes_at_portrait_landscape_short_and_tablet_sizes() {
++        let (f, i) = (fonts(), info());
++        for (width, height, density) in [(720, 1600, 2.0), (1600, 720, 2.0), (720, 400, 2.0), (1680, 1040, 2.0)] {
++            let mut app = App::new(Screen::Home, width, height, density);
++            let mut canvas = Canvas::new(width, height);
++            app.compose(&mut canvas, &f, &i, "12:00", 1000);
++            app.open(Screen::ControlCenter);
++            for now in [2000, 2080, 2200] {
++                app.tick(now);
++                app.compose(&mut canvas, &f, &i, "12:00", now);
++            }
++            let frame = app.frame(&f, &i);
++            for hit in &frame.hits {
++                assert!(hit.rect.x.is_finite() && hit.rect.y.is_finite());
++                assert!(hit.rect.w > 0.0 && hit.rect.h > 0.0);
++            }
++            assert_eq!(canvas.data.len(), width as usize * height as usize * 4);
++        }
++    }
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/app/keys.rs b/crates/skyward-ui/src/app/keys.rs
+--- a/crates/skyward-ui/src/app/keys.rs
++++ b/crates/skyward-ui/src/app/keys.rs
+@@ -734,7 +734,7 @@
+     #[test]
+     fn the_power_key_held_on_an_entry_opens_what_can_be_done_with_it() {
+         let (f, i) = (fonts(), info());
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         tap(&mut app, &f, &i, Action::Open(Screen::Files));
+         app.set_files("/".into(), Ok(vec![entry("vendor", folder(12)), entry("init.rc", FileKind::File)]), LISTED);
+         app.frame(&f, &i);
+@@ -757,7 +757,7 @@
+     #[test]
+     fn the_keys_tick_entries_and_reach_the_button_that_ticks_all_and_the_bar_under_them() {
+         let (f, i) = (fonts(), info());
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         tap(&mut app, &f, &i, Action::Open(Screen::Files));
+         app.set_files("/".into(), Ok(vec![entry("vendor", folder(12)), entry("init.rc", FileKind::File)]), LISTED);
+         app.frame(&f, &i);
+diff --git a/crates/skyward-ui/src/app/manager.rs b/crates/skyward-ui/src/app/manager.rs
+--- a/crates/skyward-ui/src/app/manager.rs
++++ b/crates/skyward-ui/src/app/manager.rs
+@@ -532,7 +532,7 @@
+     #[test]
+     fn the_file_manager_walks_folders_and_back_up_to_the_root() {
+         let (f, i) = (fonts(), info());
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Files)), vec![Effect::ReadDir("/".into())]);
+         let link = FileKind::Link { target: "/storage/self/primary".into(), folder: true };
+         app.set_files("/".into(), Ok(vec![entry("sdcard", link), entry("vendor", folder(12)), entry("init.rc", FileKind::File)]), LISTED);
+@@ -550,7 +550,7 @@
+         app.key(Key::Back, 0);
+         assert_eq!(app.state.file, None);
+         assert!(app.key(Key::Back, 0).is_empty(), "at the root, back leaves");
+-        assert_eq!(app.screen(), Screen::Advanced);
++        assert_eq!(app.screen(), Screen::ManagementCenter);
+     }
+ 
+     #[test]
+@@ -1242,7 +1242,7 @@
+     #[test]
+     fn a_folder_gone_back_up_to_shows_where_it_was_left() {
+         let (f, i) = (fonts(), info());
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         tap(&mut app, &f, &i, Action::Open(Screen::Files));
+         let folders = Vec::from_fn(300, |k| entry(&format!("dir{k:03}"), folder(k)));
+         app.set_files("/".into(), Ok(folders.clone()), LISTED);
+@@ -1261,7 +1261,7 @@
+     #[test]
+     fn a_folder_opened_or_gone_back_up_to_has_its_bar_from_its_first_frame() {
+         let (f, i) = (fonts(), info());
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         tap(&mut app, &f, &i, Action::Open(Screen::Files));
+         let folders = Vec::from_fn(300, |k| entry(&format!("dir{k:03}"), folder(k)));
+         app.set_files("/".into(), Ok(folders.clone()), LISTED);
+@@ -1313,7 +1313,7 @@
+     #[test]
+     fn climbing_out_of_a_folder_the_keys_come_back_to_it() {
+         let (f, i) = (fonts(), info());
+-        let mut app = App::new(Screen::Advanced, W, H, PPD);
++        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+         tap(&mut app, &f, &i, Action::Open(Screen::Files));
+         let folders = Vec::from_fn(300, |k| entry(&format!("dir{k:03}"), folder(k)));
+         app.set_files("/".into(), Ok(folders.clone()), LISTED);
+diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -38,6 +38,8 @@
+ use std::collections::BTreeSet;
+ 
+ mod act;
++mod control_transition;
++use control_transition::ControlTransition;
+ mod backup;
+ mod brightness;
+ mod decrypt;
+@@ -232,6 +234,7 @@
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Confirm {
++    OpenRootModuleDirectory,
+     RemoveRootModule,
+     Reboot,
+     /// Restart to emergency download, which the reboot page asks for apart
+@@ -291,6 +294,7 @@
+     SaveWallpaperAppearance,
+     CancelWallpaperAppearance,
+     ResetWallpaperAppearance,
++    SearchApplications,
+     OpenApplicationDirectory,
+     RefreshApplications,
+     ApplicationsPage(bool),
+@@ -300,6 +304,8 @@
+     ToggleRootModule,
+     AskRemoveRootModule,
+     RootModuleDetail(usize),
++    AskRootModuleDirectory,
++    OpenRootModuleDirectory,
+     Open(Screen),
+     /// Leave the decrypt page for the page it was opened from; the page
+     /// the recovery started on, for the home page without keeping it
+@@ -1374,6 +1380,7 @@
+     /// key of the on-screen keyboard, until it lifts. The page follows it
+     /// alone; fingers beside it only type.
+     control_background: Option<Canvas>,
++    control_transition: Option<ControlTransition>,
+     control_pull: Option<(u32, f32, f32)>,
+     finger: Option<u32>,
+     /// The fingers on keys of the on-screen keyboard and of the row above
+@@ -1512,6 +1519,7 @@
+             drag: Drag::Idle,
+             field: None,
+             control_background: None,
++            control_transition: None,
+             control_pull: None,
+             finger: None,
+             key_holds: Vec::new(),
+@@ -1666,7 +1674,8 @@
+     pub fn deadline(&self, now: u64) -> Option<u64> {
+         let sliding = matches!(self.button, Some((_, Press::Slide { .. }))) && self.state.confirm < 1.0;
+         let moving = self.display_on
+-            && (self.fling.is_some()
++            && (self.control_transition.is_some()
++                || self.fling.is_some()
+                 || self.glide.is_some()
+                 || self.bounce.is_some()
+                 || self.seek.is_some()
+@@ -1743,6 +1752,20 @@
+     /// deadline goes away.
+     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
+         let mut fx = Vec::new();
++        if let Some(transition) = self.control_transition {
++            if transition.finished(now) {
++                self.control_transition = None;
++                if transition.is_closing() && self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
++                    self.stack.pop();
++                    self.control_background = None;
++                    self.finger = None;
++                    self.drag = Drag::Idle;
++                    self.settle_page();
++                    self.refresh();
++                }
++            }
++            self.dirty = true;
++        }
+         // The key waiting for its partner in a screenshot, left alone long
+         // enough, does what it does alone.
+         if self.chord.is_some_and(|(_, at)| now >= at + CHORD_MS) {
+@@ -1982,6 +2005,7 @@
+ }
+ impl App {
+     pub fn applications_loaded(&mut self, records: Result<Vec<skyward_app_records::Package>, String>) {
++        self.state.application_label_generation = self.state.application_label_generation.wrapping_add(1);
+         self.state.applications = records;
+         self.state.applications_page = 0;
+         self.refresh();
+@@ -1991,4 +2015,4 @@
+ pub fn application_matches(p: &skyward_app_records::Package, filter: u8) -> bool {
+     use skyward_app_records::Category;
+     match filter { 1 => p.category == Category::User, 2 => p.category == Category::System, 3 => p.category == Category::Unknown, _ => true }
+-}
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/app/nav.rs b/crates/skyward-ui/src/app/nav.rs
+--- a/crates/skyward-ui/src/app/nav.rs
++++ b/crates/skyward-ui/src/app/nav.rs
+@@ -12,12 +12,18 @@
+         // A second opening must capture the newly shown page, never an old
+         // control-centre background left by a navigation action.
+         if screen == Screen::ControlCenter || self.screen() == Screen::ControlCenter {
++            self.control_transition = None;
+             self.control_background = None;
+         }
+         if self.split_active() {
+             self.split.as_mut().expect("split active").key_pane = Pane::Detail;
+         }
+-        self.leave(false);
++        if screen == Screen::ControlCenter {
++            self.end_turn();
++            self.morph = None;
++        } else {
++            self.leave(false);
++        }
+         self.push(screen);
+     }
+ 
+@@ -95,7 +101,15 @@
+     /// and in a place, until it reaches the place's top.
+     pub(super) fn back(&mut self, now: u64) -> Vec<Effect> {
+         let mut fx = Vec::new();
+-        if self.split_active() && self.stack.len() <= 2 {
++        if self.screen() == Screen::ControlCenter && !self.split_active() && self.stack.len() > 1 {
++            let transition = self.control_transition.unwrap_or_else(|| ControlTransition::opening(now.saturating_sub(180)));
++            if !transition.is_closing() {
++                self.control_transition = Some(transition.closing(now));
++                self.dirty = true;
++            }
++            return fx;
++        }
++        if self.split_active() && self.stack.len() <= 2 && !self.state.application_search {
+             if self.screen() == Screen::Search {
+                 let prev = self.split.as_mut().and_then(|sp| sp.before_search.take()).unwrap_or(Screen::About);
+                 *self.top_mut() = (prev, 0.0, Focus::Unset);
+@@ -122,7 +136,10 @@
+         if !self.try_leave(left, true, now, &mut fx) {
+             return fx;
+         }
+-        if !morph {
++        if left == Screen::ControlCenter {
++            self.end_turn();
++            self.backdrop = None;
++        } else if !morph {
+             self.leave(true);
+         }
+         self.stack.pop();
+@@ -549,7 +566,7 @@
+             (Screen::Home, Screen::ManagementCenter),
+             (Screen::ManagementCenter, Screen::Applications),
+             (Screen::Home, Screen::Advanced),
+-            (Screen::Advanced, Screen::Files),
++            (Screen::ManagementCenter, Screen::Files),
+             (Screen::Advanced, Screen::Terminal),
+             (Screen::Advanced, Screen::Logs),
+             (Screen::Settings, Screen::Language),
+@@ -569,3 +586,16 @@
+         assert_eq!(app.screen(), Screen::Slot);
+     }
+ }
++
++#[cfg(test)]
++mod management_file_entry_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn management_opens_file_manager() {
++        let (f,i)=(fonts(),info());
++        let mut app=App::new(Screen::ManagementCenter,W,H,PPD);
++        assert_eq!(tap(&mut app,&f,&i,Action::Open(Screen::Files)),vec![Effect::ReadDir("/".into())]);
++        assert_eq!(app.screen(),Screen::Files);
++    }
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/app/split.rs b/crates/skyward-ui/src/app/split.rs
+--- a/crates/skyward-ui/src/app/split.rs
++++ b/crates/skyward-ui/src/app/split.rs
+@@ -629,8 +629,9 @@
+             app.touch(Touch::Down(0, x, y), &f, 0);
+             app.touch(Touch::Up(0), &f, 0)
+         };
+-        let advanced = app.split.as_ref().unwrap().frame.as_ref().unwrap().hits.iter().find(|h| h.action == Action::Open(Screen::Advanced)).unwrap().rect.centre();
+-        tap(&mut app, advanced.0, advanced.1);
++        app.open_from_sidebar(Screen::ManagementCenter, 100);
++        app.frame(&f, &i);
++        assert_eq!(app.sidebar_active(), Some(Screen::ManagementCenter));
+         let files = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Files)).unwrap().rect.centre();
+         tap(&mut app, sw + files.0, files.1);
+         assert_eq!(app.screen(), Screen::Files);
+@@ -651,7 +652,7 @@
+         app.frame(&f, &i);
+         let new_folder = choices[1].rect.centre();
+         tap(&mut app, sw + new_folder.0, new_folder.1);
+-        assert_eq!((app.screen(), app.sidebar_active()), (Screen::NewFolder, Some(Screen::Advanced)), "a choice answers where the pane shows it");
++        assert_eq!((app.screen(), app.sidebar_active()), (Screen::NewFolder, Some(Screen::ManagementCenter)), "a choice answers where the pane shows it");
+     }
+ 
+     #[test]
+diff --git a/crates/skyward-ui/src/app/state.rs b/crates/skyward-ui/src/app/state.rs
+--- a/crates/skyward-ui/src/app/state.rs
++++ b/crates/skyward-ui/src/app/state.rs
+@@ -32,6 +32,7 @@
+     pub appearance_edit: Option<crate::appearance::Editing>,
+     pub root_modules: Result<Vec<skyward_modules::root_manager::Entry>, String>,
+     pub selected_root_module: usize,
++    pub root_module_directory_confirm: bool,
+     pub remove_root_module: Option<skyward_modules::root_manager::Entry>,
+     /// The language the pages speak.
+     pub lang: Lang,
+@@ -119,6 +120,9 @@
+     /// The mount page's partitions, as the runtime last read them, or why
+     /// it could not.
+     pub applications: Result<Vec<skyward_app_records::Package>, String>,
++    pub application_search: bool,
++    /// Generation of the current application-label request; stale worker results are ignored.
++    pub application_label_generation: u64,
+     pub applications_page: usize,
+     pub applications_filter: u8,
+     pub application_selected: usize,
+@@ -328,6 +332,7 @@
+             reflash: None,
+             root_modules: Ok(Vec::new()),
+             selected_root_module: 0,
++            root_module_directory_confirm: false,
+             remove_root_module: None,
+             appearance: crate::appearance::Appearance::default(),
+             wallpaper_gallery: Err("尚未读取 / Not loaded".into()),
+@@ -340,6 +345,8 @@
+             choosing_wallpaper_directory: false,
+             appearance_edit: None,
+             applications: Ok(Vec::new()),
++            application_search: false,
++            application_label_generation: 0,
+             applications_page: 0,
+             applications_filter: 0,
+             application_selected: 0,
+@@ -589,4 +596,4 @@
+             _ => true,
+         }
+     }
+-}
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/app/testing.rs b/crates/skyward-ui/src/app/testing.rs
+--- a/crates/skyward-ui/src/app/testing.rs
++++ b/crates/skyward-ui/src/app/testing.rs
+@@ -321,7 +321,7 @@
+ 
+ /// The file manager in /sdcard, listing a folder and a file.
+ pub(super) fn in_sdcard(f: &Fonts, i: &DeviceInfo) -> App {
+-    let mut app = App::new(Screen::Advanced, W, H, PPD);
++    let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
+     tap(&mut app, f, i, Action::Open(Screen::Files));
+     app.set_files("/sdcard".into(), Ok(vec![entry("DCIM", folder(2)), entry("a.zip", FileKind::File)]), LISTED);
+     app
+@@ -389,4 +389,4 @@
+             reach: Some(Reach::Online),
+         }),
+     )
+-}
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/files.rs b/crates/skyward-ui/src/files.rs
+--- a/crates/skyward-ui/src/files.rs
++++ b/crates/skyward-ui/src/files.rs
+@@ -458,11 +458,11 @@
+ /// `top`, and the folder shown last in amber; each earlier one goes up to
+ /// its folder. A path longer than the strip shows its end, as the stock
+ /// strip does scrolled to it.
+-pub fn strip(t: &Theme, f: &Fonts, top: &str, folder: &str) -> Pinned {
++pub fn strip(t: &Theme, f: &Fonts, top: &str, folder: &str, transparent: bool) -> Pinned {
+     let m = &t.m;
+     let p = palette(t);
+     let mut c = Canvas::new(m.w, m.dp(STRIP_DP).round() as u32);
+-    c.clear(p.page);
++    c.clear(if transparent { p.page.with_alpha(0) } else { p.page });
+     let below = Path::new(folder).components().filter_map(|part| match part {
+         Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+         _ => None,
+@@ -507,6 +507,39 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    #[test]
++    fn transparent_path_strip_preserves_background_at_fixed_and_scrolled_positions() {
++        let fonts = crate::font::bundled();
++        for dark in [false, true] {
++            let theme = if dark { Theme::dark(720, 1280, 2.0) } else { Theme::light(720, 1280, 2.0) };
++            let transparent = strip(&theme, &fonts, "Root", "/data/media/0", true);
++            let opaque = strip(&theme, &fonts, "Root", "/data/media/0", false);
++            let source = &transparent.canvas;
++            assert!(source.data.as_chunks::<4>().0.iter().any(|p| p[3] == 0));
++            assert!(opaque.canvas.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
++            assert_eq!(transparent.hits.len(), opaque.hits.len());
++            for offset in [-20, 0, 100] {
++                let bg = Rgba::rgb(31, 83, 147);
++                let mut out = Canvas::filled(720, 1280, bg);
++                out.overlay_rows(source, 0, source.h as i32, offset);
++                let mut checked = 0;
++                for y in 0..source.h as i32 {
++                    let target_y = y + offset;
++                    if !(0..1280).contains(&target_y) { continue; }
++                    for x in 0..720usize {
++                        let from = (y as usize * 720 + x) * 4;
++                        if source.data[from + 3] == 0 {
++                            let to = (target_y as usize * 720 + x) * 4;
++                            assert_eq!(&out.data[to..to + 4], &[bg.r, bg.g, bg.b, bg.a]);
++                            checked += 1;
++                        }
++                    }
++                }
++                assert!(checked > 0);
++            }
++        }
++    }
++
+ 
+     #[test]
+     fn a_long_name_keeps_its_start_and_its_extension() {
+@@ -630,12 +663,12 @@
+     fn the_path_goes_up_by_its_capsules_and_shows_its_end_when_long() {
+         let f = crate::font::bundled();
+         let t = Theme::light(1440, 3200, 3.5);
+-        let path = strip(&t, &f, "根目录", "/system/bin");
++        let path = strip(&t, &f, "根目录", "/system/bin", false);
+         let ups: Vec<Action> = path.hits.iter().map(|h| h.action).collect();
+         assert_eq!(ups, [Action::OpenAncestor(0), Action::OpenAncestor(1)], "the root and system go up; bin is where we are");
+-        let place = strip(&t, &f, "内部存储", "Download");
++        let place = strip(&t, &f, "内部存储", "Download", false);
+         assert_eq!(place.hits.iter().map(|h| h.action).collect::<Vec<_>>(), [Action::OpenAncestor(0)], "a place's top goes up");
+-        let deep = strip(&t, &f, "根目录", "/data/media/0/Android/data/com.example.something.long/files/cache/images");
++        let deep = strip(&t, &f, "根目录", "/data/media/0/Android/data/com.example.something.long/files/cache/images", false);
+         let last = deep.hits.last().expect("the capsules before the folder shown");
+         assert!(last.rect.x + last.rect.w < t.m.w as f32, "the end shows");
+         assert!(deep.hits[0].rect.x < 0.0, "the start runs off the left edge");
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -146,6 +146,7 @@
+         Confirm::Flash => (confirm::FLASH, true),
+         Confirm::Backup => (confirm::BACK_UP, false),
+         Confirm::Restore => (confirm::RESTORE, true),
++        Confirm::OpenRootModuleDirectory => (confirm::OPEN_DIRECTORY, false),
+         Confirm::RemoveRootModule => (confirm::DELETE, true),
+         Confirm::Slot => (confirm::SWITCH, true),
+         Confirm::FactoryReset => {
+@@ -341,10 +342,11 @@
+         y += height * 2.0 + t.m.card_gap * 2.0;
+ 
+     let utility = widgets::list(&mut c, t, f, y, &[
++        Row::new(l.among("壁纸与外观", "桌布與外觀", "Wallpaper and appearance")).icon(PURPLE, Icon::Gear),
+         Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
+         Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
+     ]);
+-    out.extend(hits(&utility.rows, &[Action::Open(Screen::Mount), Action::Open(Screen::Decrypt)]));
++    out.extend(hits(&utility.rows, &[Action::BeginWallpaperAppearance, Action::Open(Screen::Mount), Action::Open(Screen::Decrypt)]));
+     y = utility.bottom + t.m.card_gap;
+     let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings];
+     let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
+@@ -452,10 +454,7 @@
+         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
+     ]);
+     out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
+-    let appearance = widgets::list(&mut c, t, f, general.bottom + t.m.card_gap,
+-        &[Row::new(l.among("图片壁纸与外观", "圖片桌布與外觀", "Wallpaper and appearance"))]);
+-    out.extend(hits(&appearance.rows, &[Action::BeginWallpaperAppearance]));
+-    y = widgets::section(&mut c, t, f, appearance.bottom, "USB");
++    y = widgets::section(&mut c, t, f, general.bottom, "USB");
+     let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
+     out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
+     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
+@@ -1867,14 +1866,36 @@
+     let mut c = page(cx);
+     let mut out = Vec::new();
+     let (at, cancel) = widgets::search_layout(t);
+-    let field = widgets::search_field(&mut c, t, f, at.x, at.w, at.y + at.h / 2.0, &s.search, l.pick(texts::search::HINT));
++    let field = widgets::search_field(&mut c, t, f, at.x, at.w, at.y + at.h / 2.0, &s.search, if s.application_search { l.among("搜索应用名称或包名", "搜尋應用名稱或套件名", "Search application name or package") } else { l.pick(texts::search::HINT) });
+     widgets::cancel_button(&mut c, t, cancel);
+     out.push(Hit { rect: cancel, action: Action::CloseSearch });
+     // Under the button that clears it, which is pushed after.
+     out.push(Hit { rect: field.text.rect, action: Action::Caret });
+     let top = field.field.y + field.field.h + m.dp(12.0);
+     let kb_top = m.h as f32 - widgets::keyboard_height(t);
+-    if s.search.trim().is_empty() {
++    if s.application_search {
++        match &s.applications {
++            Ok(records) => {
++                let indices = skyward_app_records::query::matching_indices(records, s.applications_filter, &s.search);
++                let available = (kb_top - top).max(0.0);
++                let max_rows = (available / m.dp(72.0)).floor() as usize;
++                let indices: Vec<_> = indices.into_iter().take(max_rows).collect();
++                let rows: Vec<Row> = indices.iter().map(|&index| {
++                    let package = &records[index];
++                    Row::new(package.label.as_deref().unwrap_or(&package.name)).subtitle(&package.name)
++                }).collect();
++                if rows.is_empty() {
++                    widgets::footnote(&mut c,t,f,top,l.among("没有匹配的应用", "沒有符合的應用", "No matching applications"));
++                } else {
++                    let list = widgets::list(&mut c,t,f,top,&rows);
++                    for (&rect, &index) in list.rows.iter().zip(&indices) {
++                        if rect.y + rect.h <= kb_top { out.push(Hit { rect, action: Action::ApplicationInfo(index) }); }
++                    }
++                }
++            }
++            Err(why) => { widgets::footnote(&mut c,t,f,top,why); }
++        }
++    } else if s.search.trim().is_empty() {
+         widgets::footnote(&mut c, t, f, top, l.pick(texts::search::HOW));
+     } else {
+         let found = search::find_on(&s.search, l, |screen| s.offers(screen));
+@@ -2373,18 +2394,14 @@
+     let mut c = page(cx);
+     let top = t.m.content_top;
+     let tools = widgets::list(&mut c, t, f, top, &[
+-        Row::new(l.pick(texts::page::FILES)).icon(BLUE, Icon::Folder),
+         Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
+-        Row::new(l.among("模块管理", "模組管理", "Root modules")).icon(GREEN, Icon::Layers),
+         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
+         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
+         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
+         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
+     ]);
+     let out = hits(&tools.rows, &[
+-        Action::Open(Screen::Files),
+         Action::Open(Screen::Terminal),
+-        Action::Open(Screen::RootModules),
+         Action::Open(Screen::Relabel),
+         Action::Open(Screen::Filesystems),
+         Action::Open(Screen::Logs),
+@@ -3293,7 +3310,7 @@
+         }
+         (None, Ok(entries)) => Some(files::rows(t, f, entries, action)),
+     };
+-    let pinned = Some(files::strip(t, f, top, &folder.path));
++    let pinned = Some(files::strip(t, f, top, &folder.path, cx.state.wallpaper.is_some()));
+     Frame { bg, rows, pinned, ..Frame::new(t, c, Vec::new(), title, t.m.dp(files::STRIP_TOP_DP)) }
+ }
+ 
+@@ -4262,7 +4279,15 @@
+         (l.among("目录", "目錄", "Directory"), format!("/data/adb/modules/{}", m.directory)),
+     ];
+     let mut y = widgets::info_card(&mut c, t, f, top, &facts);
++    let directory = widgets::list(&mut c, t, f, y, &[Row::new(l.among("访问模块目录", "開啟模組目錄", "Open module directory"))]);
+     let mut out = Vec::new();
++    out.extend(hits(&directory.rows, &[Action::AskRootModuleDirectory]));
++    y = directory.bottom;
++    if s.root_module_directory_confirm {
++        y = widgets::footnote(&mut c, t, f, y, l.among("将打开该模块目录，不会删除或卸载模块。", "只會開啟模組目錄，不會移除模組。", "Opens the module directory; it will not remove or uninstall the module."));
++        let track = widgets::confirm(&mut c,t,f,y+t.m.card_gap,l.among("滑动以访问目录", "滑動以開啟目錄", "Slide to open directory"),false,s.confirm);
++        out.push(Hit{rect:track,action:Action::Confirm(Confirm::OpenRootModuleDirectory)}); y=track.y+track.h;
++    }
+     if !m.pending_update && !m.pending_removal {
+         let remove = widgets::list(&mut c, t, f, y, &[Row::new(l.among("卸载模块", "移除模組", "Uninstall module"))]);
+         out.extend(hits(&remove.rows, &[Action::AskRemoveRootModule]));
+@@ -4439,8 +4464,9 @@
+         Row::new(l.among("上一页", "上一頁", "Previous")),
+         Row::new(l.among("下一页", "下一頁", "Next")),
+         Row::new(l.among("刷新", "重新整理", "Refresh")),
++        Row::new(l.among("搜索应用", "搜尋應用", "Search applications")),
+     ]);
+-    out.extend(hits(&controls.rows,&[Action::ApplicationsPage(false),Action::ApplicationsPage(true),Action::RefreshApplications]));
++    out.extend(hits(&controls.rows,&[Action::ApplicationsPage(false),Action::ApplicationsPage(true),Action::RefreshApplications,Action::SearchApplications]));
+     let bottom=widgets::footnote(&mut c,t,f,controls.bottom,l.among("只读安装记录；未解析到名称时显示包名。", "唯讀安裝記錄；無名稱時顯示套件名。", "Read-only package records; package IDs are used when labels are unavailable."));
+     Frame::new(t,fit(c,t,bottom),out,l.among("应用管理", "應用管理", "Applications"),top)
+ }
+@@ -4448,7 +4474,16 @@
+     let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
+     let mut c=long_page(cx);let top=t.m.content_top;let mut y=top;let mut out=Vec::new();
+     if let Some(p)=s.applications.as_ref().ok().and_then(|rows|rows.get(s.application_selected)) {
+-        let facts=[("Package",p.name.clone()),("Version",p.version.clone()),("Path",p.code_path.clone())];
++        let time = |value: Option<u64>| value.map_or_else(
++            || l.among("未知", "未知", "Unknown").to_string(),
++            |value| fmt::stamp((value / 1000) as i64, s.zone()));
++        let facts=[
++            (l.among("包名", "套件名", "Package"),p.name.clone()),
++            (l.among("版本代码", "版本代碼", "Version code"),p.version.clone()),
++            (l.among("安装时间", "安裝時間", "Installed"),time(p.installed_ms)),
++            (l.among("更新时间", "更新時間", "Updated"),time(p.updated_ms)),
++            (l.among("安装路径", "安裝路徑", "Path"),p.code_path.clone()),
++        ];
+         y=widgets::info_card(&mut c,t,f,y,&facts);
+         let directory=widgets::list(&mut c,t,f,y+t.m.card_gap,&[
+             Row::new(l.among("打开安装目录", "開啟安裝目錄", "Open installation directory")),
+@@ -4460,7 +4495,47 @@
+ }
+ 
+ /// The controls of the compact centre; dropdown composition is connected separately.
++fn compact_control_center(cx: &Ctx) -> Frame {
++    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
++    let mut c = page(cx);
++    c.clear(t.pal.bg.with_alpha(0));
++    let top = t.m.dp(36.0);
++    let margin = t.m.margin;
++    let gap = t.m.dp(6.0);
++    let width = (t.m.w as f32 - 2.0 * margin - 3.0 * gap) / 4.0;
++    let mut hits = Vec::new();
++    let buttons = [
++        ("Wi-Fi", Action::ControlWlan),
++        (l.among("截图", "截圖", "Screenshot"), Action::ControlScreenshot),
++        (l.among("息屏", "息屏", "Screen off"), Action::ControlSleep),
++        (l.pick(texts::page::SETTINGS), Action::Open(Screen::Settings)),
++    ];
++    for (index, (label, action)) in buttons.into_iter().enumerate() {
++        let x = margin + index as f32 * (width + gap);
++        let height = t.m.dp(36.0);
++        c.fill_round_rect(x, top, width, height, t.m.dp(10.0), t.pal.card);
++        c.text_top(&f.body, label, x + t.m.dp(4.0), top + t.m.dp(8.0), t.m.sub_px, t.pal.text, Some(width - t.m.dp(8.0)));
++        hits.push(Hit { rect: Rect::new(x, top, width, height), action });
++    }
++    let y = top + t.m.dp(62.0);
++    let track_width = (t.m.w as f32 - 2.0 * margin - gap) / 2.0;
++    for (index, (label, value, slider)) in [
++        (l.pick(texts::settings::SCREEN_BRIGHTNESS), slider_place(s.brightness), Slider::Brightness),
++        (l.pick(texts::settings::VIBRATION_INTENSITY), s.vibration, Slider::Vibration),
++    ].into_iter().enumerate() {
++        let x = margin + index as f32 * (track_width + gap);
++        c.text_top(&f.body, label, x, y, t.m.sub_px, t.pal.text, Some(track_width));
++        let track_top = y + t.m.dp(24.0);
++        widgets::slider(&mut c, t, x, track_top, track_width, value);
++        hits.push(Hit { rect: Rect::new(x, track_top, track_width, t.m.slider_h), action: Action::Slider(slider) });
++    }
++    Frame::new(t, c, hits, l.among("控制中心", "控制中心", "Control centre"), top)
++}
+ pub fn control_center(cx: &Ctx) -> Frame {
++    if cx.t.m.h as f32 / cx.t.m.dp(1.0) < 500.0 {
++        return compact_control_center(cx);
++    }
++
+     let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
+     let mut c=page(cx);
+     if cx.band.is_none() { c.clear(t.pal.bg.with_alpha(0)); }
+@@ -4499,13 +4574,8 @@
+     out.push(Hit{rect:light.track,action:Action::Slider(Slider::Brightness)});
+     let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.card_gap,Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
+     out.push(Hit{rect:vibration.track,action:Action::Slider(Slider::Vibration)});
+-    let close=widgets::list(&mut c,t,f,vibration.bottom+t.m.card_gap,&[
+-        Row::new(l.among("收起控制中心", "收起控制中心", "Close control centre")),
+-    ]);
+-    out.extend(hits(&close.rows,&[Action::Back]));
+-    Frame::new(t,fit(c,t,close.bottom),out,l.among("控制中心","控制中心","Control centre"),top)
+-}
+-
++    Frame::new(t,fit(c,t,vibration.bottom),out,l.among("控制中心","控制中心","Control centre"),top)
++}
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -4577,4 +4647,4 @@
+         r.at = Some(at(0, 200, 400, false));
+         assert_eq!((0..2).map(|k| part_state(Lang::Hant, &r, k)).collect::<Vec<_>>(), ["正在還原 50%", "已驗證"]);
+     }
+-}
++}
+\ No newline at end of file
