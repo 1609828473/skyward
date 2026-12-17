@@ -593,6 +593,8 @@ fix = "Свайп для исправления"
 switch_and_reboot = "Свайп для переключения и перезагрузки"
 remove = "Свайп для удаления"
 
+open_directory = "Open module directory"
+
 [page]
 home = "Главная"
 wlan = "Wi-Fi"

@@ -670,6 +670,8 @@ remove = "Slide to remove"
 
 # What pages are called, both on the rows that open them and in their own
 # titles.
+open_directory = "Slide to open directory"
+
 [page]
 home = "Home"
 wlan = "Wi-Fi"

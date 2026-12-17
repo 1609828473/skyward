@@ -12,12 +12,18 @@ impl App {
         // A second opening must capture the newly shown page, never an old
         // control-centre background left by a navigation action.
         if screen == Screen::ControlCenter || self.screen() == Screen::ControlCenter {
+            self.control_transition = None;
             self.control_background = None;
         }
         if self.split_active() {
             self.split.as_mut().expect("split active").key_pane = Pane::Detail;
         }
-        self.leave(false);
+        if screen == Screen::ControlCenter {
+            self.end_turn();
+            self.morph = None;
+        } else {
+            self.leave(false);
+        }
         self.push(screen);
     }
 
@@ -95,7 +101,15 @@ impl App {
     /// and in a place, until it reaches the place's top.
     pub(super) fn back(&mut self, now: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if self.split_active() && self.stack.len() <= 2 {
+        if self.screen() == Screen::ControlCenter && !self.split_active() && self.stack.len() > 1 {
+            let transition = self.control_transition.unwrap_or_else(|| ControlTransition::opening(now.saturating_sub(180)));
+            if !transition.is_closing() {
+                self.control_transition = Some(transition.closing(now));
+                self.dirty = true;
+            }
+            return fx;
+        }
+        if self.split_active() && self.stack.len() <= 2 && !self.state.application_search {
             if self.screen() == Screen::Search {
                 let prev = self.split.as_mut().and_then(|sp| sp.before_search.take()).unwrap_or(Screen::About);
                 *self.top_mut() = (prev, 0.0, Focus::Unset);
@@ -122,7 +136,10 @@ impl App {
         if !self.try_leave(left, true, now, &mut fx) {
             return fx;
         }
-        if !morph {
+        if left == Screen::ControlCenter {
+            self.end_turn();
+            self.backdrop = None;
+        } else if !morph {
             self.leave(true);
         }
         self.stack.pop();
@@ -549,7 +566,7 @@ mod tests {
             (Screen::Home, Screen::ManagementCenter),
             (Screen::ManagementCenter, Screen::Applications),
             (Screen::Home, Screen::Advanced),
-            (Screen::Advanced, Screen::Files),
+            (Screen::ManagementCenter, Screen::Files),
             (Screen::Advanced, Screen::Terminal),
             (Screen::Advanced, Screen::Logs),
             (Screen::Settings, Screen::Language),
@@ -567,5 +584,18 @@ mod tests {
         let mut app = App::new(Screen::Reboot, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Slot));
         assert_eq!(app.screen(), Screen::Slot);
+    }
+}
+
+#[cfg(test)]
+mod management_file_entry_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn management_opens_file_manager() {
+        let (f,i)=(fonts(),info());
+        let mut app=App::new(Screen::ManagementCenter,W,H,PPD);
+        assert_eq!(tap(&mut app,&f,&i,Action::Open(Screen::Files)),vec![Effect::ReadDir("/".into())]);
+        assert_eq!(app.screen(),Screen::Files);
     }
 }

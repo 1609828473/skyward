@@ -578,6 +578,8 @@ fix = "滑动以修复"
 switch_and_reboot = "滑动以切换并重启"
 remove = "滑动以删除"
 
+open_directory = "滑动以访问目录"
+
 [page]
 home = "主页"
 wlan = "WLAN"

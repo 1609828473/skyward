@@ -593,6 +593,8 @@ fix = "Przesuń, aby naprawić"
 switch_and_reboot = "Przesuń: przełącz i zrestartuj"
 remove = "Przesuń, aby usunąć"
 
+open_directory = "Open module directory"
+
 [page]
 home = "Ekran główny"
 wlan = "Wi-Fi"

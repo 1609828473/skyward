@@ -206,6 +206,10 @@ impl App {
     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
         if self.screen() == Screen::ControlCenter && !self.split_active() {
             let t = self.theme();
+            if self.control_background.is_none() && self.control_transition.is_none() {
+                self.control_transition = Some(ControlTransition::opening(now));
+            }
+            let progress = self.control_transition.map_or(1.0, |transition| transition.progress(now));
             if self.control_background.as_ref().is_none_or(|image| image.w != out.w || image.h != out.h) {
                 self.control_background = Some(out.clone());
             }
@@ -213,10 +217,15 @@ impl App {
             let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(t.m.content_top, f32::max) + t.m.dp(16.0);
             let layer = frame.canvas.clone();
             out.put(self.control_background.as_ref().expect("background prepared"), 0);
-            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha(90));
-            let panel_top = t.m.content_top - t.m.dp(24.0);
-            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - panel_top, t.m.dp(28.0), t.pal.bg);
-            out.overlay_rows(&layer, 0, layer.h as i32, 0);
+            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha((90.0 * progress) as u8));
+            let offset = (-t.m.dp(48.0) * (1.0 - progress)).round() as i32;
+            let base_top = if t.m.h as f32 / t.m.dp(1.0) < 500.0 { t.m.dp(32.0) } else { t.m.content_top - t.m.dp(24.0) };
+            let panel_top = base_top + offset as f32;
+            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg);
+            // Only composite rows held in this frame; short screens can have
+            // a control page taller than the display, especially with an offset.
+            let held = layer.held();
+            out.overlay_rows(&layer, held.start as i32, held.end as i32, offset + held.start as i32);
             widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
             if self.toast.as_ref().is_some_and(|message| now >= message.1) {
                 self.toast = None;
@@ -228,6 +237,7 @@ impl App {
             return;
         }
         self.control_background = None;
+        self.control_transition = None;
         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
         if charge < 1.0 {
             self.compose_page(out, f, info, clock, now);
@@ -630,7 +640,11 @@ impl App {
             }
         }
         if let Some((p, top)) = strip {
-            out.put(&p.canvas, top.round() as i32);
+            if self.state.wallpaper.is_some() {
+                out.overlay_rows(&p.canvas, 0, p.canvas.h as i32, top.round() as i32);
+            } else {
+                out.put(&p.canvas, top.round() as i32);
+            }
             shine(out, Group::Strip);
         }
         if let Some(d) = &frame.dock {
@@ -1075,5 +1089,47 @@ mod tests {
         app.compose(&mut screen, &f, &i, "12:00", 4500);
         assert!(app.morph.is_none());
         assert_eq!(top(&screen), Some(home.ceil()));
+    }
+}
+#[cfg(test)]
+mod pinned_wallpaper_page_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn files_page_pinned_strip_keeps_wallpaper_pixels_when_scrolled() {
+        let (f, i) = (fonts(), info());
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(&[31, 83, 147, 255].repeat(4)).unwrap();
+        }
+        for dark in [false, true] {
+            let mut app = App::new(Screen::Files, W, H, PPD);
+            app.state.dark = dark;
+            app.state.wallpaper = Some(crate::wallpaper::Wallpaper::decode(&bytes, (W, H)).unwrap());
+            app.set_files("/sdcard".into(), Ok((0..60).map(|n| entry(&format!("file{n}.txt"), FileKind::File)).collect()), LISTED);
+            let mut out = Canvas::new(W, H);
+            for offset in [0.0, 300.0] {
+                app.top_mut().1 = offset;
+                app.refresh();
+                let theme = app.theme();
+                let pinned = app.frame(&f, &i).pinned.as_ref().unwrap();
+                let top = pinned_top(&theme, pinned, offset).round() as i32;
+                // The path strip's margin is transparent, outside text and hit decorations.
+                let x = 1usize;
+                let row = pinned.canvas.h as usize / 2;
+                let index = (row * W as usize + x) * 4;
+                assert_eq!(pinned.canvas.data[index + 3], 0);
+                app.compose(&mut out, &f, &i, "12:00", 2000);
+                let y = top + row as i32;
+                assert!(y >= 0 && y < H as i32);
+                let pixel = ((y as usize * W as usize) + x) * 4;
+                let mut background = Canvas::new(W, H);
+                app.state.wallpaper.as_ref().unwrap().paint_page(&mut background, crate::files::page(&theme), app.state.appearance.overlay, H);
+                assert_eq!(&out.data[pixel..pixel + 4], &background.data[pixel..pixel + 4], "dark={dark}, offset={offset}");
+            }
+        }
     }
 }

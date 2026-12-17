@@ -583,6 +583,8 @@ fix = "Trượt để sửa"
 switch_and_reboot = "Trượt để chuyển và khởi động lại"
 remove = "Trượt để gỡ"
 
+open_directory = "Open module directory"
+
 [page]
 home = "Trang chủ"
 wlan = "Wi-Fi"

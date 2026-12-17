@@ -38,6 +38,8 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 mod act;
+mod control_transition;
+use control_transition::ControlTransition;
 mod backup;
 mod brightness;
 mod decrypt;
@@ -232,6 +234,7 @@ pub enum Screen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
+    OpenRootModuleDirectory,
     RemoveRootModule,
     Reboot,
     /// Restart to emergency download, which the reboot page asks for apart
@@ -291,6 +294,7 @@ pub enum Action {
     SaveWallpaperAppearance,
     CancelWallpaperAppearance,
     ResetWallpaperAppearance,
+    SearchApplications,
     OpenApplicationDirectory,
     RefreshApplications,
     ApplicationsPage(bool),
@@ -300,6 +304,8 @@ pub enum Action {
     ToggleRootModule,
     AskRemoveRootModule,
     RootModuleDetail(usize),
+    AskRootModuleDirectory,
+    OpenRootModuleDirectory,
     Open(Screen),
     /// Leave the decrypt page for the page it was opened from; the page
     /// the recovery started on, for the home page without keeping it
@@ -1374,6 +1380,7 @@ pub struct App {
     /// key of the on-screen keyboard, until it lifts. The page follows it
     /// alone; fingers beside it only type.
     control_background: Option<Canvas>,
+    control_transition: Option<ControlTransition>,
     control_pull: Option<(u32, f32, f32)>,
     finger: Option<u32>,
     /// The fingers on keys of the on-screen keyboard and of the row above
@@ -1512,6 +1519,7 @@ impl App {
             drag: Drag::Idle,
             field: None,
             control_background: None,
+            control_transition: None,
             control_pull: None,
             finger: None,
             key_holds: Vec::new(),
@@ -1666,7 +1674,8 @@ impl App {
     pub fn deadline(&self, now: u64) -> Option<u64> {
         let sliding = matches!(self.button, Some((_, Press::Slide { .. }))) && self.state.confirm < 1.0;
         let moving = self.display_on
-            && (self.fling.is_some()
+            && (self.control_transition.is_some()
+                || self.fling.is_some()
                 || self.glide.is_some()
                 || self.bounce.is_some()
                 || self.seek.is_some()
@@ -1743,6 +1752,20 @@ impl App {
     /// deadline goes away.
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if let Some(transition) = self.control_transition {
+            if transition.finished(now) {
+                self.control_transition = None;
+                if transition.is_closing() && self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+                    self.stack.pop();
+                    self.control_background = None;
+                    self.finger = None;
+                    self.drag = Drag::Idle;
+                    self.settle_page();
+                    self.refresh();
+                }
+            }
+            self.dirty = true;
+        }
         // The key waiting for its partner in a screenshot, left alone long
         // enough, does what it does alone.
         if self.chord.is_some_and(|(_, at)| now >= at + CHORD_MS) {
@@ -1982,6 +2005,7 @@ impl App {
 }
 impl App {
     pub fn applications_loaded(&mut self, records: Result<Vec<skyward_app_records::Package>, String>) {
+        self.state.application_label_generation = self.state.application_label_generation.wrapping_add(1);
         self.state.applications = records;
         self.state.applications_page = 0;
         self.refresh();

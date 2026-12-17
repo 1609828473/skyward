@@ -32,6 +32,7 @@ pub struct State {
     pub appearance_edit: Option<crate::appearance::Editing>,
     pub root_modules: Result<Vec<skyward_modules::root_manager::Entry>, String>,
     pub selected_root_module: usize,
+    pub root_module_directory_confirm: bool,
     pub remove_root_module: Option<skyward_modules::root_manager::Entry>,
     /// The language the pages speak.
     pub lang: Lang,
@@ -119,6 +120,9 @@ pub struct State {
     /// The mount page's partitions, as the runtime last read them, or why
     /// it could not.
     pub applications: Result<Vec<skyward_app_records::Package>, String>,
+    pub application_search: bool,
+    /// Generation of the current application-label request; stale worker results are ignored.
+    pub application_label_generation: u64,
     pub applications_page: usize,
     pub applications_filter: u8,
     pub application_selected: usize,
@@ -328,6 +332,7 @@ impl Default for State {
             reflash: None,
             root_modules: Ok(Vec::new()),
             selected_root_module: 0,
+            root_module_directory_confirm: false,
             remove_root_module: None,
             appearance: crate::appearance::Appearance::default(),
             wallpaper_gallery: Err("尚未读取 / Not loaded".into()),
@@ -340,6 +345,8 @@ impl Default for State {
             choosing_wallpaper_directory: false,
             appearance_edit: None,
             applications: Ok(Vec::new()),
+            application_search: false,
+            application_label_generation: 0,
             applications_page: 0,
             applications_filter: 0,
             application_selected: 0,

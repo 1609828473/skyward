@@ -593,6 +593,8 @@ fix = "Проведіть, щоб виправити"
 switch_and_reboot = "Проведіть, щоб перемкнути й перезапустити"
 remove = "Проведіть, щоб видалити"
 
+open_directory = "Open module directory"
+
 [page]
 home = "Головна"
 wlan = "Wi-Fi"

@@ -578,6 +578,8 @@ fix = "スライドして修復"
 switch_and_reboot = "スライドして切り替えと再起動"
 remove = "スライドして削除"
 
+open_directory = "Open module directory"
+
 [page]
 home = "ホーム"
 wlan = "Wi-Fi"

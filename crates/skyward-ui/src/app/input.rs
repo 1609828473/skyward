@@ -49,7 +49,7 @@ impl App {
         let centre = self.screen() == Screen::ControlCenter;
         match ev {
             Touch::Down(id, x, y) if self.finger.is_none()
-                && y <= self.theme().m.dp(if centre { 120.0 } else { 32.0 })
+                && y <= self.theme().m.dp(if centre && self.h as f32 / self.theme().m.dp(1.0) >= 500.0 { 120.0 } else { 32.0 })
                 && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled)
                 && !self.charge_shown() => {
                 self.control_pull = Some((id, x, y));
@@ -95,11 +95,21 @@ impl App {
             if outside {
                 self.end_turn();
                 let effects = self.act(Action::Back, now);
-                self.control_background = None;
                 self.finger = Some(id);
                 self.drag = Drag::Held;
                 return effects;
             }
+        }
+        // Controls keep their resting hit rectangles; do not activate them while moving.
+        if self.screen() == Screen::ControlCenter
+            && self.control_transition.is_some_and(|transition| !transition.finished(now))
+        {
+            match ev {
+                Touch::Down(id, ..) => { self.finger = Some(id); self.drag = Drag::Held; }
+                Touch::Up(id) if self.finger == Some(id) => { self.finger = None; self.drag = Drag::Idle; }
+                _ => (),
+            }
+            return Vec::new();
         }
         // A finger on the glass puts the keys' light out, whatever a key
         // held down was doing comes to nothing, and a page sliding comes to
@@ -489,6 +499,11 @@ impl App {
         // answers. A pinned strip answers where it shows, over the rows
         // beneath it, and so does a docked one.
         let fr = self.frame.as_ref()?;
+        // The overlay has its own controls, not the underlying page's back button.
+        if self.screen() == Screen::ControlCenter && !self.split_active() {
+            return fr.hits.iter().find(|hit| hit.rect.contains(x, y))
+                .map(|hit| (hit.action, hit.rect));
+        }
         let back = widgets::back_rect(t);
         let strip = fr.pinned.as_ref().map(|p| (p, pinned_top(t, p, scroll)));
         let on_strip = strip.filter(|&(p, top)| y >= top && y < top + p.canvas.h as f32);
@@ -952,6 +967,8 @@ mod control_centre_tests {
         app.touch(Touch::Down(0, x, dp.dp(110.0)), &f, 2000);
         app.touch(Touch::Move(0, x, dp.dp(40.0)), &f, 2100);
         app.touch(Touch::Up(0), &f, 2200);
+        assert_eq!(app.screen(), Screen::ControlCenter);
+        app.tick(2300);
         assert_eq!(app.screen(), Screen::Home);
     }
     #[test]
@@ -1026,7 +1043,7 @@ mod application_directory_tests {
     use super::*;
     use crate::app::testing::*;
     fn package(path: &str) -> skyward_app_records::Package {
-        skyward_app_records::Package { name: "com.example.app".into(), label: None, version: "1".into(), code_path: path.into(), category: skyward_app_records::Category::User }
+        skyward_app_records::Package { name: "com.example.app".into(), label: None, version: "1".into(), code_path: path.into(), category: skyward_app_records::Category::User, installed_ms: None, updated_ms: None }
     }
     #[test]
     fn apk_path_opens_parent_and_resets_file_selection() {
@@ -1060,9 +1077,11 @@ mod control_overlay_tests {
         let bottom=app.frame(&f,&i).hits.iter().map(|h|h.rect.y+h.rect.h).fold(0.0,f32::max);
         let y=bottom+app.theme().m.dp(24.0);
         app.touch(Touch::Down(0,W as f32/2.0,y),&f,1000);
-        assert_eq!(app.screen(),Screen::Home);
+        assert_eq!(app.screen(),Screen::ControlCenter);
         app.touch(Touch::Up(0),&f,1010);
+        app.tick(1200);
         assert_eq!(app.screen(),Screen::Home);
+        assert!(app.control_transition.is_none());
     }
     #[test]
     fn repeated_composition_does_not_accumulate_background_dimming() {
@@ -1078,5 +1097,133 @@ mod control_overlay_tests {
         app.act(Action::ControlScreenshot,2100);
         app.compose(&mut canvas,&f,&i,"12:00",2200);
         assert!(app.control_background.is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod control_transition_integration_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn moving_controls_ignore_touches_and_release_does_not_change_wifi() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.wlan = Some(Wlan::default());
+        let mut canvas = Canvas::new(W, H);
+        app.compose(&mut canvas, &f, &i, "12:00", 1000);
+        app.open(Screen::ControlCenter);
+        app.compose(&mut canvas, &f, &i, "12:00", 2000);
+        let rect = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::ControlWlan).unwrap().rect;
+        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        assert!(app.touch(Touch::Down(4, x, y), &f, 2040).is_empty());
+        app.tick(2200);
+        assert!(app.touch(Touch::Up(4), &f, 2210).is_empty());
+        assert!(matches!(app.state.wlan.as_ref().unwrap().power, Power::Off));
+    }
+    #[test]
+    fn closing_waits_for_animation_and_consumes_late_release() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        let mut canvas = Canvas::new(W, H);
+        app.compose(&mut canvas, &f, &i, "12:00", 1000);
+        app.open(Screen::ControlCenter);
+        app.compose(&mut canvas, &f, &i, "12:00", 2000);
+        app.touch(Touch::Down(7, 0.0, H as f32 - 1.0), &f, 2050);
+        assert_eq!(app.screen(), Screen::ControlCenter);
+        app.tick(2300);
+        assert_eq!(app.screen(), Screen::Home);
+        assert!(app.touch(Touch::Up(7), &f, 2310).is_empty());
+        assert_eq!(app.screen(), Screen::Home);
+    }
+    #[test]
+    fn short_screen_composition_only_reads_held_rows() {
+        let (f, i) = (fonts(), info());
+        let height = 400;
+        let mut app = App::new(Screen::Home, W, height, PPD);
+        let mut canvas = Canvas::new(W, height);
+        app.compose(&mut canvas, &f, &i, "12:00", 1000);
+        app.open(Screen::ControlCenter);
+        for now in [2000, 2040, 2100, 2180] {
+            app.compose(&mut canvas, &f, &i, "12:00", now);
+        }
+        app.tick(2200);
+        assert!(app.control_transition.is_none());
+    }
+}
+
+#[cfg(test)]
+mod control_size_matrix_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn compact_controls_accept_touches_without_cross_changing_sliders() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, 720, 400, 2.0);
+        app.state.wlan = Some(Wlan::default());
+        app.open(Screen::ControlCenter);
+        let mut canvas = Canvas::new(720, 400);
+        app.compose(&mut canvas, &f, &i, "12:00", 1000);
+        app.tick(1300);
+        for (number, which) in [Slider::Brightness, Slider::Vibration].into_iter().enumerate() {
+            let before_brightness = app.state.brightness;
+            let before_vibration = app.state.vibration;
+            let rect = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Slider(which)).unwrap().rect;
+            let now = 2000 + number as u64 * 1000;
+            app.touch(Touch::Down(0, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), &f, now);
+            app.touch(Touch::Move(0, rect.x + rect.w - 1.0, rect.y + rect.h / 2.0), &f, now + 30);
+            app.touch(Touch::Up(0), &f, now + 60);
+            match which {
+                Slider::Brightness => {
+                    assert!(app.state.brightness > before_brightness);
+                    assert_eq!(app.state.vibration, before_vibration);
+                }
+                Slider::Vibration => {
+                    assert!(app.state.vibration > before_vibration);
+                    assert_eq!(app.state.brightness, before_brightness);
+                }
+                _ => unreachable!(),
+            }
+        }
+        let rect = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::ControlWlan).unwrap().rect;
+        app.touch(Touch::Down(0, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), &f, 5000);
+        let effects = app.touch(Touch::Up(0), &f, 5100);
+        assert!(effects.contains(&Effect::Wlan(true)));
+    }
+
+    #[test]
+    fn control_sliders_are_reachable_in_short_and_landscape_viewports() {
+        let (f, i) = (fonts(), info());
+        for (width, height) in [(720, 400), (1600, 720)] {
+            let mut app = App::new(Screen::Home, width, height, 2.0);
+            app.open(Screen::ControlCenter);
+            let frame = app.frame(&f, &i);
+            for action in [Action::Slider(Slider::Brightness), Action::Slider(Slider::Vibration)] {
+                let rect = frame.hits.iter().find(|h| h.action == action).unwrap().rect;
+                assert!(rect.y >= 0.0 && rect.y + rect.h <= height as f32,
+                    "{width}x{height}: {action:?} outside viewport: {rect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn control_composes_at_portrait_landscape_short_and_tablet_sizes() {
+        let (f, i) = (fonts(), info());
+        for (width, height, density) in [(720, 1600, 2.0), (1600, 720, 2.0), (720, 400, 2.0), (1680, 1040, 2.0)] {
+            let mut app = App::new(Screen::Home, width, height, density);
+            let mut canvas = Canvas::new(width, height);
+            app.compose(&mut canvas, &f, &i, "12:00", 1000);
+            app.open(Screen::ControlCenter);
+            for now in [2000, 2080, 2200] {
+                app.tick(now);
+                app.compose(&mut canvas, &f, &i, "12:00", now);
+            }
+            let frame = app.frame(&f, &i);
+            for hit in &frame.hits {
+                assert!(hit.rect.x.is_finite() && hit.rect.y.is_finite());
+                assert!(hit.rect.w > 0.0 && hit.rect.h > 0.0);
+            }
+            assert_eq!(canvas.data.len(), width as usize * height as usize * 4);
+        }
     }
 }

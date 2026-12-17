@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn a_text_file_opens_to_edit_and_saves_what_was_typed() {
         let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Advanced, W, H, PPD);
+        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Files));
         app.set_files("/data/adb".into(), Ok(vec![entry("run.sh", FileKind::File)]), LISTED);
         assert_eq!(tap(&mut app, &f, &i, Action::OpenEntry(0)), vec![Effect::OpenText("/data/adb/run.sh".into())]);
@@ -266,7 +266,7 @@ mod tests {
 
     /// The editor on a file holding "a", with "b" typed at its start.
     fn changed(f: &Fonts, i: &DeviceInfo) -> App {
-        let mut app = App::new(Screen::Advanced, W, H, PPD);
+        let mut app = App::new(Screen::ManagementCenter, W, H, PPD);
         tap(&mut app, f, i, Action::Open(Screen::Files));
         app.set_files("/tmp".into(), Ok(vec![entry("a.txt", FileKind::File)]), LISTED);
         app.text_opened(f, "/tmp/a.txt".into(), Ok(Some(b"a".to_vec())), 0);

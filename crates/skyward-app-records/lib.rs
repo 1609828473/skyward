@@ -1,5 +1,6 @@
 //! Read-only package records. No installation or removal operations.
 mod abx;
+pub mod query;
 
 
 
@@ -16,10 +17,18 @@ pub struct Package {
     pub version: String,
     pub code_path: String,
     pub category: Category,
+    pub installed_ms: Option<u64>,
+    pub updated_ms: Option<u64>,
 }
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 fn number(value: &str) -> Option<u64> {
     if let Some(hex) = value.strip_prefix("0x") { u64::from_str_radix(hex, 16).ok() } else { value.parse().ok() }
+}
+// Modern descriptive fields use decimal milliseconds; legacy it/ut use hex.
+fn timestamp(attrs: &BTreeMap<String, String>, modern: &str, legacy: &str) -> Option<u64> {
+    attrs.get(modern).and_then(|s|s.parse::<u64>().ok())
+        .or_else(||attrs.get(legacy).and_then(|s|u64::from_str_radix(s.trim_start_matches("0x"),16).ok()))
+        .filter(|value|*value > 0 && *value <= 32_503_680_000_000)
 }
 fn package(attrs: &BTreeMap<String,String>, protected: &BTreeSet<String>) -> Result<Package> {
     let name = attrs.get("name").cloned().unwrap_or_default();
@@ -30,7 +39,7 @@ fn package(attrs: &BTreeMap<String,String>, protected: &BTreeSet<String>) -> Res
     let system_path = safe && ["/system/","/system_ext/","/product/","/vendor/","/odm/","/oem/","/apex/"].iter().any(|root|code_path.starts_with(root));
     let category = if protected.contains(&name) || system_path || flags.is_some_and(|v|v & 129 != 0) { Category::System }
         else if safe && code_path.starts_with("/data/app/") && flags.is_some() { Category::User } else { Category::Unknown };
-    Ok(Package { name, label: None, version: attrs.get("version").cloned().unwrap_or_default(), code_path, category })
+    Ok(Package { name, label: None, version: attrs.get("version").cloned().unwrap_or_default(), code_path, category, installed_ms: timestamp(attrs,"first-install-time","it"), updated_ms: timestamp(attrs,"last-update-time","ut") })
 }
 /// Parse package XML, decoding ABX when its header is present.
 pub fn parse(data: &[u8]) -> Result<Vec<Package>> {
@@ -67,6 +76,10 @@ pub fn parse(data: &[u8]) -> Result<Vec<Package>> {
     for attrs in records {let row=package(&attrs,&protected)?;ensure!(seen.insert(row.name.clone()),"duplicate package");result.push(row);}
     result.sort_by(|a,b|a.name.cmp(&b.name));Ok(result)
 }
+/// Known install dates first, newest first, with a deterministic package tie-break.
+pub fn sort_recent(rows: &mut [Package]) {
+    rows.sort_by(|a,b| b.installed_ms.cmp(&a.installed_ms).then_with(||a.name.cmp(&b.name)));
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +92,36 @@ mod tests {
     }
     #[test] fn missing_flags_stays_unknown() {
         assert_eq!(parse(br#"<packages><package name="com.test" codePath="/data/app/test"/></packages>"#).unwrap()[0].category,Category::Unknown);
+    }
+}
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+    #[test]
+    fn legacy_times_are_hex_and_modern_times_decimal() {
+        let rows=parse(br#"<packages><package name="com.example" codePath="/data/app/a" publicFlags="0" it="100" ut="200"/></packages>"#).unwrap();
+        assert_eq!(rows[0].installed_ms,Some(256));
+        assert_eq!(rows[0].updated_ms,Some(512));
+        let rows=parse(br#"<packages><package name="com.example" first-install-time="100" last-update-time="200" it="fff"/></packages>"#).unwrap();
+        assert_eq!(rows[0].installed_ms,Some(100));
+        assert_eq!(rows[0].updated_ms,Some(200));
+    }
+    #[test]
+    fn invalid_times_are_not_invented() {
+        let rows=parse(br#"<packages><package name="com.example" it="oops" ut="0"/></packages>"#).unwrap();
+        assert_eq!(rows[0].installed_ms,None);
+        assert_eq!(rows[0].updated_ms,None);
+    }
+}
+
+#[cfg(test)]
+mod ordering_tests {
+    use super::*;
+    #[test]
+    fn recent_order_preserves_unknown_entries_and_breaks_ties() {
+        let mut rows=parse(br#"<packages><package name="com.z" first-install-time="200"/><package name="com.unknown"/><package name="com.a" first-install-time="200"/><package name="com.old" first-install-time="100"/></packages>"#).unwrap();
+        sort_recent(&mut rows);
+        let names:Vec<_>=rows.iter().map(|p|p.name.as_str()).collect();
+        assert_eq!(names,["com.a","com.z","com.old","com.unknown"]);
     }
 }

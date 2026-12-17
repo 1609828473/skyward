@@ -629,8 +629,9 @@ mod tests {
             app.touch(Touch::Down(0, x, y), &f, 0);
             app.touch(Touch::Up(0), &f, 0)
         };
-        let advanced = app.split.as_ref().unwrap().frame.as_ref().unwrap().hits.iter().find(|h| h.action == Action::Open(Screen::Advanced)).unwrap().rect.centre();
-        tap(&mut app, advanced.0, advanced.1);
+        app.open_from_sidebar(Screen::ManagementCenter, 100);
+        app.frame(&f, &i);
+        assert_eq!(app.sidebar_active(), Some(Screen::ManagementCenter));
         let files = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Files)).unwrap().rect.centre();
         tap(&mut app, sw + files.0, files.1);
         assert_eq!(app.screen(), Screen::Files);
@@ -651,7 +652,7 @@ mod tests {
         app.frame(&f, &i);
         let new_folder = choices[1].rect.centre();
         tap(&mut app, sw + new_folder.0, new_folder.1);
-        assert_eq!((app.screen(), app.sidebar_active()), (Screen::NewFolder, Some(Screen::Advanced)), "a choice answers where the pane shows it");
+        assert_eq!((app.screen(), app.sidebar_active()), (Screen::NewFolder, Some(Screen::ManagementCenter)), "a choice answers where the pane shows it");
     }
 
     #[test]

@@ -588,6 +588,8 @@ fix = "Scorri per correggere"
 switch_and_reboot = "Scorri per cambiare e riavviare"
 remove = "Scorri per rimuovere"
 
+open_directory = "Open module directory"
+
 [page]
 home = "Home"
 wlan = "Wi-Fi"

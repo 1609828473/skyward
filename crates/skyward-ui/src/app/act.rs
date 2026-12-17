@@ -14,6 +14,8 @@ impl App {
                 self.say(l.among("此设备未配置 Wi-Fi", "此裝置未設定 Wi-Fi", "Wi-Fi is not configured"), now);
             }
             Action::ControlSleep => {
+                self.control_transition = None;
+                self.control_background = None;
                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
                     self.end_turn();
                     self.backdrop = None;
@@ -24,6 +26,8 @@ impl App {
                 self.sleep(now);
             }
             Action::ControlScreenshot => {
+                self.control_transition = None;
+                self.control_background = None;
                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
                     self.end_turn();
                     self.backdrop = None;
@@ -130,6 +134,12 @@ impl App {
                     && m.problem.is_none() && !m.pending_update && !m.pending_removal
                 { return vec![Effect::SetRootModule { expected: m.clone(), enabled: m.disabled }]; }
             }
+            Action::SearchApplications => {
+                self.state.application_search = true;
+                self.state.search.clear();
+                self.state.layer = Layer::Letters;
+                self.open(Screen::Search);
+            }
             Action::OpenApplicationDirectory => {
                 if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) {
                     let path = std::path::Path::new(&package.code_path);
@@ -162,12 +172,29 @@ impl App {
                 self.open(Screen::ApplicationInfo);
             }
             Action::RefreshRootModules => return vec![Effect::ReadRootModules],
+            Action::AskRootModuleDirectory => {
+                self.state.confirm = 0.0;
+                self.state.root_module_directory_confirm = true;
+                self.refresh();
+            }
+            Action::OpenRootModuleDirectory => {
+                if let Some(module) = self.state.root_modules.as_ref().ok().and_then(|rows| rows.get(self.state.selected_root_module)) {
+                    let path = format!("/data/adb/modules/{}", module.directory);
+                    self.state.files = Folder::new(&path);
+                    self.state.ticked = None;
+                    self.state.clip = None;
+                    self.state.folder_menu = false;
+                    self.open(Screen::Files);
+                    return vec![Effect::ReadDir(path)];
+                }
+            }
             Action::RootModuleDetail(index) => {
                 self.state.remove_root_module = None;
                 self.state.selected_root_module = index;
                 self.open(Screen::RootModuleDetail);
             }
             Action::Open(s) => {
+                if s == Screen::Search { self.state.application_search = false; }
                 if s == Screen::Search && self.screen() == Screen::Home && !self.split_active() {
                     // The bar moves up from where it stands unfolded: a
                     // page easing there for the keys gets there at once.
@@ -910,6 +937,11 @@ impl App {
             }
             Cap::Show(layer) => self.state.layer = layer,
             Cap::Enter => match self.screen() {
+                Screen::Search if self.state.application_search => {
+                    if let Some(index) = self.state.applications.as_ref().ok().and_then(|rows| skyward_app_records::query::matching_indices(rows, self.state.applications_filter, &self.state.search).first().copied()) {
+                        return self.act(Action::ApplicationInfo(index), now);
+                    }
+                }
                 Screen::Search => {
                     if let Some(first) = search::find_on(&self.state.search, l, |screen| self.state.offers(screen)).first() {
                         return self.act(Action::Open(first.screen), now);
@@ -1084,6 +1116,12 @@ impl App {
                     fx.push(restore);
                 }
             }
+            Confirm::OpenRootModuleDirectory => {
+                if self.screen() == Screen::RootModuleDetail {
+                    self.state.root_module_directory_confirm = false;
+                    fx.extend(self.act(Action::OpenRootModuleDirectory, now));
+                }
+            }
             Confirm::RemoveRootModule => {
                 if self.screen() == Screen::RootModuleDetail
                     && let Some(expected) = self.state.remove_root_module.take()
@@ -1222,5 +1260,27 @@ mod tests {
         app.touch(Touch::Up(0), &f, 0);
         assert_eq!(app.state.held, []);
         assert_eq!(app.state.search, "q");
+    }
+}
+
+#[cfg(test)]
+mod application_search_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn cancel_application_search_returns_to_list() {
+        let mut app=App::new(Screen::Applications,W,H,PPD);
+        app.act(Action::SearchApplications,1000);
+        assert_eq!(app.screen(),Screen::Search);
+        assert!(app.state.application_search);
+        app.act(Action::CloseSearch,2000);
+        assert_eq!(app.screen(),Screen::Applications);
+    }
+    #[test]
+    fn home_search_resets_application_search_mode() {
+        let mut app=App::new(Screen::Home,W,H,PPD);
+        app.state.application_search=true;
+        app.act(Action::Open(Screen::Search),1000);
+        assert!(!app.state.application_search);
     }
 }

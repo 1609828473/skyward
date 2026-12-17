@@ -3091,7 +3091,7 @@ impl Pages<'_> {
                     let mut bytes = Vec::new();
                     file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
                     let mut rows=skyward_app_records::parse(&bytes)?;
-                    rows.sort_by(|a,b| a.name.cmp(&b.name));
+                    skyward_app_records::sort_recent(&mut rows);
                     Ok(rows)
                 })().map_err(|e|format!("{e:#}"));
                 self.app.applications_loaded(result);

@@ -458,11 +458,11 @@ fn arrow(c: &mut Canvas, t: &Theme, x: f32, cy: f32, color: Rgba) {
 /// `top`, and the folder shown last in amber; each earlier one goes up to
 /// its folder. A path longer than the strip shows its end, as the stock
 /// strip does scrolled to it.
-pub fn strip(t: &Theme, f: &Fonts, top: &str, folder: &str) -> Pinned {
+pub fn strip(t: &Theme, f: &Fonts, top: &str, folder: &str, transparent: bool) -> Pinned {
     let m = &t.m;
     let p = palette(t);
     let mut c = Canvas::new(m.w, m.dp(STRIP_DP).round() as u32);
-    c.clear(p.page);
+    c.clear(if transparent { p.page.with_alpha(0) } else { p.page });
     let below = Path::new(folder).components().filter_map(|part| match part {
         Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
         _ => None,
@@ -507,6 +507,39 @@ pub fn note(c: &mut Canvas, t: &Theme, f: &Fonts, title: &str, why: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transparent_path_strip_preserves_background_at_fixed_and_scrolled_positions() {
+        let fonts = crate::font::bundled();
+        for dark in [false, true] {
+            let theme = if dark { Theme::dark(720, 1280, 2.0) } else { Theme::light(720, 1280, 2.0) };
+            let transparent = strip(&theme, &fonts, "Root", "/data/media/0", true);
+            let opaque = strip(&theme, &fonts, "Root", "/data/media/0", false);
+            let source = &transparent.canvas;
+            assert!(source.data.as_chunks::<4>().0.iter().any(|p| p[3] == 0));
+            assert!(opaque.canvas.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            assert_eq!(transparent.hits.len(), opaque.hits.len());
+            for offset in [-20, 0, 100] {
+                let bg = Rgba::rgb(31, 83, 147);
+                let mut out = Canvas::filled(720, 1280, bg);
+                out.overlay_rows(source, 0, source.h as i32, offset);
+                let mut checked = 0;
+                for y in 0..source.h as i32 {
+                    let target_y = y + offset;
+                    if !(0..1280).contains(&target_y) { continue; }
+                    for x in 0..720usize {
+                        let from = (y as usize * 720 + x) * 4;
+                        if source.data[from + 3] == 0 {
+                            let to = (target_y as usize * 720 + x) * 4;
+                            assert_eq!(&out.data[to..to + 4], &[bg.r, bg.g, bg.b, bg.a]);
+                            checked += 1;
+                        }
+                    }
+                }
+                assert!(checked > 0);
+            }
+        }
+    }
+
 
     #[test]
     fn a_long_name_keeps_its_start_and_its_extension() {
@@ -630,12 +663,12 @@ mod tests {
     fn the_path_goes_up_by_its_capsules_and_shows_its_end_when_long() {
         let f = crate::font::bundled();
         let t = Theme::light(1440, 3200, 3.5);
-        let path = strip(&t, &f, "根目录", "/system/bin");
+        let path = strip(&t, &f, "根目录", "/system/bin", false);
         let ups: Vec<Action> = path.hits.iter().map(|h| h.action).collect();
         assert_eq!(ups, [Action::OpenAncestor(0), Action::OpenAncestor(1)], "the root and system go up; bin is where we are");
-        let place = strip(&t, &f, "内部存储", "Download");
+        let place = strip(&t, &f, "内部存储", "Download", false);
         assert_eq!(place.hits.iter().map(|h| h.action).collect::<Vec<_>>(), [Action::OpenAncestor(0)], "a place's top goes up");
-        let deep = strip(&t, &f, "根目录", "/data/media/0/Android/data/com.example.something.long/files/cache/images");
+        let deep = strip(&t, &f, "根目录", "/data/media/0/Android/data/com.example.something.long/files/cache/images", false);
         let last = deep.hits.last().expect("the capsules before the folder shown");
         assert!(last.rect.x + last.rect.w < t.m.w as f32, "the end shows");
         assert!(deep.hits[0].rect.x < 0.0, "the start runs off the left edge");
