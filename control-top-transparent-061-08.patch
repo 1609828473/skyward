@@ -1,0 +1,105 @@
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -4538,9 +4538,9 @@
+ 
+     let (t,f,s,l)=(cx.t,cx.f,cx.state,cx.state.lang);
+     let mut c=page(cx);
+-    if cx.band.is_none() { c.clear(t.pal.bg.with_alpha(0)); }
++    c.clear(t.pal.bg.with_alpha(0));
+     let mut out=Vec::new();
+-    let top=t.m.content_top;
++    let top=t.m.dp(44.0);
+     let gap=t.m.dp(8.0);
+     let width=(t.m.w as f32-t.m.margin*2.0-gap*3.0)/4.0;
+     let buttons=[
+diff --git a/crates/skyward-ui/src/app/draw.rs b/crates/skyward-ui/src/app/draw.rs
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -217,11 +217,12 @@
+             let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(t.m.content_top, f32::max) + t.m.dp(16.0);
+             let layer = frame.canvas.clone();
+             out.put(self.control_background.as_ref().expect("background prepared"), 0);
+-            out.fill_rect(0.0, 0.0, out.w as f32, out.h as f32, Rgba::rgb(0, 0, 0).with_alpha((90.0 * progress) as u8));
++            let shade = Rgba::rgb(0, 0, 0).with_alpha((60.0 * progress) as u8);
++            out.shade_rows(0, out.h, |_, _| shade);
+             let offset = (-t.m.dp(48.0) * (1.0 - progress)).round() as i32;
+-            let base_top = if t.m.h as f32 / t.m.dp(1.0) < 500.0 { t.m.dp(32.0) } else { t.m.content_top - t.m.dp(24.0) };
++            let base_top = t.m.dp(32.0);
+             let panel_top = base_top + offset as f32;
+-            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg);
++            out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg.with_alpha(175));
+             // Only composite rows held in this frame; short screens can have
+             // a control page taller than the display, especially with an offset.
+             let held = layer.held();
+diff --git a/crates/skyward-ui/src/app/input.rs b/crates/skyward-ui/src/app/input.rs
+--- a/crates/skyward-ui/src/app/input.rs
++++ b/crates/skyward-ui/src/app/input.rs
+@@ -49,7 +49,7 @@
+         let centre = self.screen() == Screen::ControlCenter;
+         match ev {
+             Touch::Down(id, x, y) if self.finger.is_none()
+-                && y <= self.theme().m.dp(if centre && self.h as f32 / self.theme().m.dp(1.0) >= 500.0 { 120.0 } else { 32.0 })
++                && y <= self.theme().m.dp(32.0)
+                 && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled)
+                 && !self.charge_shown() => {
+                 self.control_pull = Some((id, x, y));
+@@ -964,8 +964,8 @@
+         app.touch(Touch::Up(0), &f, 1200);
+         assert_eq!(app.screen(), Screen::ControlCenter);
+         app.frame(&f, &i);
+-        app.touch(Touch::Down(0, x, dp.dp(110.0)), &f, 2000);
+-        app.touch(Touch::Move(0, x, dp.dp(40.0)), &f, 2100);
++        app.touch(Touch::Down(0, x, dp.dp(28.0)), &f, 2000);
++        app.touch(Touch::Move(0, x, -dp.dp(40.0)), &f, 2100);
+         app.touch(Touch::Up(0), &f, 2200);
+         assert_eq!(app.screen(), Screen::ControlCenter);
+         app.tick(2300);
+@@ -975,7 +975,7 @@
+     fn centre_buttons_are_below_swipe_zone() {
+         let (f, i) = (fonts(), info());
+         let mut app = App::new(Screen::ControlCenter, W, H, PPD);
+-        let limit = app.theme().m.dp(120.0);
++        let limit = app.theme().m.dp(32.0);
+         let frame = app.frame(&f, &i);
+         for action in [Action::ControlScreenshot, Action::ControlSleep, Action::Open(Screen::Settings), Action::ControlWlan] {
+             let hit = frame.hits.iter().find(|h| h.action == action).unwrap();
+@@ -1226,4 +1226,36 @@
+             assert_eq!(canvas.data.len(), width as usize * height as usize * 4);
+         }
+     }
+-}
+\ No newline at end of file
++}
++#[cfg(test)]
++mod control_transparency_regression {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn control_preserves_pattern_outside_and_inside_panel_in_banded_rendering() {
++        let (f, i) = (fonts(), info());
++        let mut images = Vec::new();
++        for bg in [Rgba::rgb(180, 50, 40), Rgba::rgb(30, 90, 190)] {
++            let mut app = App::new(Screen::Home, W, H, PPD);
++            let mut canvas = Canvas::filled(W, H, bg);
++            app.open(Screen::ControlCenter);
++            app.compose(&mut canvas, &f, &i, "12:00", 1000);
++            app.tick(1300);
++            app.compose(&mut canvas, &f, &i, "12:00", 1300);
++            let stable = canvas.data.clone();
++            app.compose(&mut canvas, &f, &i, "12:00", 1300);
++            assert_eq!(canvas.data, stable, "composition must not accumulate dimming");
++            let t = app.theme();
++            let frame = app.frame(&f, &i);
++            let wifi = frame.hits.iter().find(|h| h.action == Action::ControlWlan).unwrap().rect;
++            assert!(wifi.y <= t.m.dp(48.0), "controls start below status bar, not the large title");
++            let outside = ((H as usize - 20) * W as usize + W as usize / 2) * 4;
++            let inside = (t.m.dp(36.0) as usize * W as usize + W as usize / 2) * 4;
++            assert_eq!(canvas.data[outside + 3], 255, "screen remains opaque after blending");
++            assert_ne!(&canvas.data[outside..outside+3], &[0,0,0]);
++            images.push((canvas.data[outside..outside+4].to_vec(), canvas.data[inside..inside+4].to_vec()));
++        }
++        assert_ne!(images[0].0, images[1].0, "outside must retain underlying page colours");
++        assert_ne!(images[0].1, images[1].1, "panel gap must retain underlying page colours");
++    }
++}
