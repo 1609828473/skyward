@@ -1,0 +1,990 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -164,6 +164,25 @@
+ version = "1.0.104"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
++
++[[package]]
++name = "apk-info-axml"
++version = "1.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7af147082b58f6690b566f1620201b5f372b5c75dd66b10d8f2b643e0107cc8c"
++dependencies = [
++ "apk-info-xml",
++ "bitflags 2.13.2",
++ "log",
++ "thiserror",
++ "winnow 1.0.4",
++]
++
++[[package]]
++name = "apk-info-xml"
++version = "1.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "34214c70a83350c5c28b57a677c945057850fdd744de4890aabbdbe7391aa348"
+ 
+ [[package]]
+ name = "array-init"
+@@ -1584,9 +1603,9 @@
+ 
+ [[package]]
+ name = "log"
+-version = "0.4.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
++version = "0.4.35"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+ 
+ [[package]]
+ name = "lru"
+@@ -2519,7 +2538,9 @@
+ version = "0.6.1"
+ dependencies = [
+  "anyhow",
++ "apk-info-axml",
+  "quick-xml",
++ "zip 8.6.0",
+ ]
+ 
+ [[package]]
+@@ -3514,6 +3535,9 @@
+ version = "1.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
++dependencies = [
++ "memchr",
++]
+ 
+ [[package]]
+ name = "writeable"
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -3082,6 +3082,128 @@
+                 self.app.refresh();
+                 return Ok(vec![Effect::ReadWallpaperThumbnails]);
+             }
++            Effect::RemoveApplication { expected, data } => {
++                let result = (|| -> Result<skyward_app_records::removal_io::Outcome> {
++                    use std::io::Read;
++                    ensure!(self.app.state.data.storage_open(), "Unlock data first");
++                    ensure!(!self.fastboot && self.installer.is_none() && self.eraser.is_none()
++                        && self.backuper.is_none() && self.worker.is_none() && self.part_worker.is_none()
++                        && self.merger.is_none() && self.relabeler.is_none()
++                        && !self.systems_worker.as_ref().is_some_and(systems::Worker::busy), "Storage is busy");
++                    let mut bytes=Vec::new();
++                    let file=fs::File::open("/data/system/packages.xml")?;
++                    ensure!(file.metadata()?.is_file(), "Package records are not a regular file");
++                    file.take(16*1024*1024+1).read_to_end(&mut bytes)?;
++                    let records=skyward_app_records::parse(&bytes)?;
++                    let current=records.iter().find(|p|p.name==expected.name).context("Application record disappeared; refresh first")?;
++                    let mut expected_record = expected.clone();
++                    expected_record.label = None;
++                    ensure!(current == &expected_record, "Application changed; refresh and confirm again");
++                    skyward_app_records::removal_io::execute(current, data)
++                })();
++                let mut follow = Vec::new();
++                if result.is_ok() && matches!(fs::symlink_metadata(&expected.code_path),
++                    Err(error) if error.kind() == std::io::ErrorKind::NotFound)
++                {
++                    follow = self.app.application_files_removed(&expected, now);
++                }
++                let message=match result {
++                    Ok(outcome)=>format!("强制移除文件结果 / File removal: removed={}, absent={}, failed={}{}",
++                        outcome.removed.len(),outcome.absent.len(),outcome.failed.len(),
++                        outcome.failed.iter().map(|(path,why)|format!("\n{}: {why}",path.display())).collect::<String>()),
++                    Err(error)=>format!("强制移除未执行 / Not performed: {error:#}"),
++                };
++                self.app.state.remove_application=None;
++                self.app.refresh();
++                self.app.report(&message,now);
++                return Ok(follow);
++            }
++            Effect::ReadApplicationLabel(package) => {
++                use std::os::unix::fs::OpenOptionsExt;
++                let read = || -> Result<fs::File> {
++                    let code = Path::new(&package.code_path);
++                    ensure!(code.is_absolute(), "Invalid APK path");
++                    let path = if code.extension().is_some_and(|ext| ext == "apk") {
++                        code.to_path_buf()
++                    } else { code.join("base.apk") }.canonicalize()?;
++                    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
++                        .iter().any(|root| path.starts_with(root)), "Invalid APK location");
++                    let file = fs::OpenOptions::new().read(true)
++                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
++                    ensure!(file.metadata()?.is_file(), "Not a regular APK");
++                    Ok(file)
++                };
++                if self.app.screen() == Screen::ApplicationInfo
++                    && self.app.state.applications.as_ref().ok()
++                        .and_then(|rows| rows.get(self.app.state.application_selected)) == Some(&package)
++                {
++                    let (label, icon) = match read() {
++                        Ok(file) => {
++                            let label = if package.label.is_none() {
++                                file.try_clone().ok().and_then(|copy| skyward_app_records::archive::label_from_apk_file(copy).ok().flatten())
++                            } else { None };
++                            let icon = skyward_app_records::archive::icon_from_apk_file(file).ok().flatten()
++                                .and_then(|png| skyward_ui::wallpaper::Wallpaper::decode(&png, (128, 128)).ok())
++                                .map(|icon| icon.thumbnail(128));
++                            (label, icon)
++                        }
++                        Err(_) => (None, None),
++                    };
++                    self.app.state.application_icon = icon;
++                    if let Some(label) = label
++                        && let Ok(rows) = &mut self.app.state.applications
++                        && let Some(row) = rows.get_mut(self.app.state.application_selected)
++                    {
++                        row.label = Some(label);
++                    }
++                    self.app.refresh();
++                }
++            }
++            Effect::ExportApplicationApk(package) => {
++                let result = (|| -> Result<PathBuf> {
++                    use std::io::Read;
++                    use std::os::unix::fs::OpenOptionsExt;
++                    const LIMIT: u64 = 512 * 1024 * 1024;
++                    ensure!(self.app.state.place_open(Place::Storage), "Unlock internal storage first");
++                    ensure!(!self.fastboot && self.installer.is_none() && self.eraser.is_none()
++                        && self.backuper.is_none() && self.worker.is_none() && self.part_worker.is_none()
++                        && self.merger.is_none() && self.relabeler.is_none()
++                        && !self.systems_worker.as_ref().is_some_and(systems::Worker::busy), "Storage is busy");
++                    ensure!(!package.name.is_empty() && package.name.len() <= 240
++                        && package.name.split('.').all(|part| !part.is_empty())
++                        && package.name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')), "Invalid package name");
++                    let code = Path::new(&package.code_path);
++                    ensure!(code.is_absolute() && !code.components().any(|c| matches!(c, std::path::Component::ParentDir)), "Invalid APK path");
++                    let source = if code.extension().is_some_and(|ext| ext == "apk") { code.to_path_buf() } else { code.join("base.apk") };
++                    let source = source.canonicalize()?;
++                    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
++                        .iter().any(|root| source.starts_with(root)), "APK is outside supported installation folders");
++                    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(source)?;
++                    let meta = file.metadata()?;
++                    ensure!(meta.is_file() && meta.len() <= LIMIT, "APK is not a regular file or exceeds 512 MiB");
++                    let storage = Path::new(skyward_crypto::data::SDCARD).canonicalize()?;
++                    let directory = storage.join(DOWNLOADS);
++                    skyward_files::make_folders(&directory, Ownership::Shared)?;
++                    ensure!(directory.canonicalize()? == directory, "Export folder is a symbolic link");
++                    let path = directory.join(format!("{}.apk", package.name));
++                    let mut output = skyward_files::make_file(&path, Ownership::Shared)?;
++                    let copied = (|| -> Result<()> {
++                        let count = std::io::copy(&mut file.take(LIMIT + 1), &mut output)?;
++                        ensure!(count == meta.len(), "APK size changed during export");
++                        output.sync_all()?;
++                        Ok(())
++                    })();
++                    drop(output);
++                    if copied.is_err() { let _ = fs::remove_file(&path); }
++                    copied?;
++                    Ok(path)
++                })();
++                let message = match result {
++                    Ok(path) => format!("已导出主 APK / Base APK exported: {}", path.display()),
++                    Err(error) => format!("导出失败 / Export failed: {error:#}"),
++                };
++                self.app.report(&message, now);
++            }
+             Effect::ReadApplications => {
+                 let result = (|| -> Result<Vec<skyward_app_records::Package>> {
+                     ensure!(self.app.state.data.storage_open(), "请先解密内部存储 / Unlock data first");
+@@ -3091,6 +3213,13 @@
+                     let mut bytes = Vec::new();
+                     file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+                     let mut rows=skyward_app_records::parse(&bytes)?;
++                    // PackageManager records can outlive the installation files.
++                    // Keep unreadable/unknown entries; hide only confirmed missing user installations.
++                    rows.retain(|package| {
++                        skyward_app_records::removal::plan(package, false).is_err()
++                            || !matches!(fs::symlink_metadata(&package.code_path),
++                                Err(error) if error.kind() == std::io::ErrorKind::NotFound)
++                    });
+                     skyward_app_records::sort_recent(&mut rows);
+                     Ok(rows)
+                 })().map_err(|e|format!("{e:#}"));
+diff --git a/crates/skyward-app-records/Cargo.toml b/crates/skyward-app-records/Cargo.toml
+--- a/crates/skyward-app-records/Cargo.toml
++++ b/crates/skyward-app-records/Cargo.toml
+@@ -8,5 +8,7 @@
+ [dependencies]
+ anyhow.workspace = true
+ quick-xml = "0.38"
++zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
++apk-info-axml = "=1.1.1"
+ [lib]
+ path = "lib.rs"
+diff --git a/crates/skyward-app-records/archive.rs b/crates/skyward-app-records/archive.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/skyward-app-records/archive.rs
+@@ -0,0 +1,63 @@
++//! Bounded reads of APK metadata entries; caller owns path validation.
++use anyhow::{ensure, Context, Result};
++use std::io::{Cursor, Read, Seek};
++use zip::ZipArchive;
++use crate::label::{application_label, MAX_MANIFEST, MAX_RESOURCES};
++const MAX_APK_BYTES: u64 = 256 * 1024 * 1024;
++/// Read only the manifest/resources entries and resolve the label, with hard output limits.
++pub fn label_from_apk_bytes(bytes: &[u8]) -> Result<Option<String>> {
++    ensure!(bytes.len() as u64 <= MAX_APK_BYTES, "APK exceeds size limit");
++    label_from_archive(Cursor::new(bytes))
++}
++/// Read metadata directly from a regular file without loading the whole APK.
++pub fn label_from_apk_file(file: std::fs::File) -> Result<Option<String>> {
++    ensure!(file.metadata()?.len() <= MAX_APK_BYTES, "APK exceeds size limit");
++    label_from_archive(file)
++}
++/// Read only the PNG explicitly referenced by the application manifest.
++pub fn icon_from_apk_file(file: std::fs::File) -> Result<Option<Vec<u8>>> {
++    use apk_info_axml::{ARSC, AXML};
++    let meta = file.metadata()?;
++    ensure!(meta.is_file() && meta.len() <= MAX_APK_BYTES, "Invalid APK file");
++    let mut archive = ZipArchive::new(file)?;
++    let manifest = read_entry(&mut archive, "AndroidManifest.xml", MAX_MANIFEST)?;
++    let resources = read_entry(&mut archive, "resources.arsc", MAX_RESOURCES).ok();
++    let arsc = resources.as_deref().map(|mut bytes| ARSC::new(&mut bytes)).transpose()?;
++    let xml = AXML::new(&mut manifest.as_slice(), arsc.as_ref())?;
++    let Some(path) = xml.get_attribute_value("application", "icon", arsc.as_ref()).filter(|p| {
++        p.len() <= 256 && p.starts_with("res/") && p.ends_with(".png")
++            && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
++            && !p.contains('\\') && !p.chars().any(char::is_control)
++    }) else { return Ok(None) };
++    let png = read_entry(&mut archive, &path, 512 * 1024)?;
++    if png.len() < 33 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[8..16] != b"\0\0\0\x0dIHDR" {
++        return Ok(None);
++    }
++    let width = u32::from_be_bytes(png[16..20].try_into()?);
++    let height = u32::from_be_bytes(png[20..24].try_into()?);
++    Ok(((1..=512).contains(&width) && (1..=512).contains(&height)).then_some(png))
++}
++
++fn label_from_archive<R: Read + Seek>(reader: R) -> Result<Option<String>> {
++    let mut archive = ZipArchive::new(reader).context("open APK archive")?;
++    let manifest = read_entry(&mut archive, "AndroidManifest.xml", MAX_MANIFEST)?;
++    let resources = read_entry(&mut archive, "resources.arsc", MAX_RESOURCES).ok();
++    application_label(&manifest, resources.as_deref())
++}
++fn read_entry<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, name: &str, limit: usize) -> Result<Vec<u8>> {
++    let entry = archive.by_name(name).with_context(|| format!("read APK entry {name}"))?;
++    ensure!(entry.is_file(), "APK entry {name} is not a file");
++    ensure!(entry.size() <= limit as u64, "APK entry {name} exceeds limit");
++    let mut out = Vec::with_capacity(entry.size() as usize);
++    entry.take(limit as u64 + 1).read_to_end(&mut out)?;
++    ensure!(out.len() <= limit, "APK entry {name} expanded past limit");
++    Ok(out)
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn arbitrary_bytes_do_not_panic_or_bypass_bounds() {
++        assert!(label_from_apk_bytes(b"not an APK").is_err());
++    }
++}
+\ No newline at end of file
+diff --git a/crates/skyward-app-records/label.rs b/crates/skyward-app-records/label.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/skyward-app-records/label.rs
+@@ -0,0 +1,23 @@
++//! Bounded label parsing primitives. APK/ZIP I/O is deliberately outside this module.
++use anyhow::{ensure, Result};
++use apk_info_axml::{ARSC, AXML};
++pub const MAX_MANIFEST: usize = 2 * 1024 * 1024;
++pub const MAX_RESOURCES: usize = 32 * 1024 * 1024;
++/// Parse an Android binary manifest and resolve application.label through a bounded resource table.
++pub fn application_label(manifest: &[u8], resources: Option<&[u8]>) -> Result<Option<String>> {
++    ensure!(manifest.len() <= MAX_MANIFEST, "manifest exceeds the bounded label parser limit");
++    if let Some(bytes) = resources { ensure!(bytes.len() <= MAX_RESOURCES, "resources exceed the bounded label parser limit"); }
++    let arsc = resources.map(|bytes| ARSC::new(&mut &bytes[..])).transpose()?;
++    let axml = AXML::new(&mut &manifest[..], arsc.as_ref())?;
++    let label = axml.get_attribute_value("application", "label", arsc.as_ref());
++    Ok(label.filter(|value| !value.trim().is_empty() && value.len() <= 512 && !value.chars().any(char::is_control) && !value.starts_with('@')))
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn oversized_inputs_are_rejected_before_parse() {
++        assert!(application_label(&vec![0; MAX_MANIFEST+1],None).is_err());
++        assert!(application_label(&[0; 8],Some(&vec![0; MAX_RESOURCES+1])).is_err());
++    }
++}
+\ No newline at end of file
+diff --git a/crates/skyward-app-records/lib.rs b/crates/skyward-app-records/lib.rs
+--- a/crates/skyward-app-records/lib.rs
++++ b/crates/skyward-app-records/lib.rs
+@@ -1,6 +1,10 @@
+ //! Read-only package records. No installation or removal operations.
+ mod abx;
+ pub mod query;
++pub mod label;
++pub mod archive;
++pub mod removal;
++pub mod removal_io;
+ 
+ 
+ 
+diff --git a/crates/skyward-app-records/removal.rs b/crates/skyward-app-records/removal.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/skyward-app-records/removal.rs
+@@ -0,0 +1,68 @@
++//! Explicit file-removal plans, not Android PackageManager uninstall.
++//! Planning does not touch the filesystem. Execution belongs to the recovery.
++use crate::{Category, Package};
++use anyhow::{ensure, Result};
++use std::path::{Component, Path, PathBuf};
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Plan {
++    pub package: String,
++    pub install_directory: PathBuf,
++    pub data_directories: Vec<PathBuf>,
++}
++/// The directory is an exact package installation leaf, never its shared parent.
++/// Data is the primary user's private data only; external files are not selected.
++pub fn plan(package: &Package, data: bool) -> Result<Plan> {
++    ensure!(package.category == Category::User, "Only identified user applications may be removed");
++    ensure!(!package.name.is_empty() && package.name.len() <= 255
++        && package.name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
++        && !package.name.split('.').any(str::is_empty), "Invalid package name");
++    let code = Path::new(&package.code_path);
++    ensure!(code.is_absolute() && !code.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir))
++        && !package.code_path.contains("//"), "Unsafe installation path");
++    let directory = if code.extension().is_some_and(|s| s == "apk") {
++        ensure!(code.file_name().is_some_and(|s| s == "base.apk"), "Only a base APK identifies an installation");
++        code.parent().expect("absolute APK has a parent")
++    } else { code };
++    let relative = directory.strip_prefix("/data/app").map_err(|_| anyhow::anyhow!("Not in /data/app"))?;
++    let parts: Vec<_> = relative.iter().collect();
++    ensure!(!parts.is_empty() && parts.len() <= 2, "Not an installation leaf");
++    let leaf = parts.last().expect("nonempty").to_str().ok_or_else(|| anyhow::anyhow!("Invalid directory encoding"))?;
++    ensure!(leaf.starts_with(&format!("{}-", package.name)) && leaf.len() > package.name.len() + 1,
++        "Installation directory does not match package");
++    if parts.len() == 2 {
++        ensure!(parts[0].to_str().is_some_and(|s| s.starts_with("~~") && s.len() > 2), "Unexpected installation parent");
++    }
++    Ok(Plan {
++        package: package.name.clone(), install_directory: directory.to_path_buf(),
++        data_directories: if data { vec![PathBuf::from(format!("/data/user/0/{}", package.name)),
++            PathBuf::from(format!("/data/user_de/0/{}", package.name))] } else { Vec::new() },
++    })
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn package(path: &str) -> Package {
++        Package { name: "com.example.app".into(), label: None, version: "1".into(), code_path: path.into(),
++            category: Category::User, installed_ms: None, updated_ms: None }
++    }
++    #[test]
++    fn only_the_package_leaf_is_selected() {
++        let p=plan(&package("/data/app/~~token/com.example.app-code/base.apk"),true).unwrap();
++        assert_eq!(p.install_directory,Path::new("/data/app/~~token/com.example.app-code"));
++        assert_eq!(p.data_directories.len(),2);
++        assert!(plan(&package("/data/app/com.example.app-1"),false).unwrap().data_directories.is_empty());
++    }
++    #[test]
++    fn parents_other_packages_and_traversal_are_rejected() {
++        for path in ["/data/app", "/data/app/~~token", "/data/app/com.other-1", "/data/app/../app/com.example.app-1", "/data/application/com.example.app-1", "/data/app/~~token/com.example.app-1/split.apk"] {
++            assert!(plan(&package(path),true).is_err(),"{path}");
++        }
++    }
++    #[test]
++    fn protected_categories_never_produce_plans() {
++        for category in [Category::System,Category::Unknown] {
++            let mut p=package("/data/app/com.example.app-1");p.category=category;
++            assert!(plan(&p,true).is_err());
++        }
++    }
++}
+diff --git a/crates/skyward-app-records/removal_io.rs b/crates/skyward-app-records/removal_io.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/skyward-app-records/removal_io.rs
+@@ -0,0 +1,94 @@
++//! File-level forced removal. Never edits package-manager records or runs scripts.
++use crate::{removal, Package};
++use anyhow::{ensure, Context, Result};
++use std::{fs, path::{Path, PathBuf}};
++#[derive(Debug, Default)]
++pub struct Outcome {
++    pub removed: Vec<PathBuf>,
++    pub absent: Vec<PathBuf>,
++    pub failed: Vec<(PathBuf, String)>,
++}
++/// Refuse symlinked ancestors rather than letting a root process escape the plan.
++fn check_directory(path: &Path) -> Result<bool> {
++    let mut current = PathBuf::new();
++    for part in path.components() {
++        current.push(part);
++        match fs::symlink_metadata(&current) {
++            Ok(meta) => ensure!(meta.is_dir() && !meta.file_type().is_symlink(), "Not a real directory: {}", current.display()),
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
++            Err(e) => return Err(e).with_context(|| format!("Inspect {}", current.display())),
++        }
++    }
++    Ok(true)
++}
++/// Caller must re-read packages.xml and compare the exact expected record first.
++/// All targets are inspected before the first deletion. No rollback is promised.
++pub fn execute(expected: &Package, data: bool) -> Result<Outcome> {
++    let plan = removal::plan(expected, data)?;
++    let mut paths = vec![plan.install_directory];
++    paths.extend(plan.data_directories);
++    remove_paths(paths)
++}
++
++fn remove_paths(paths: Vec<PathBuf>) -> Result<Outcome> {
++    for path in &paths { check_directory(path)?; }
++    let mut outcome = Outcome::default();
++    for path in paths {
++        match check_directory(&path) {
++            Ok(false) => outcome.absent.push(path),
++            Err(e) => outcome.failed.push((path, format!("{e:#}"))),
++            Ok(true) => match fs::remove_dir_all(&path) {
++                Ok(()) => outcome.removed.push(path),
++                Err(e) if e.kind() == std::io::ErrorKind::NotFound => outcome.absent.push(path),
++                Err(e) => outcome.failed.push((path, e.to_string())),
++            },
++        }
++    }
++    Ok(outcome)
++}
++#[cfg(all(test, unix))]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::symlink;
++
++    struct Scratch(PathBuf);
++    impl Scratch {
++        fn new(tag: &str) -> Self {
++            let root = std::env::temp_dir().join(format!("skyward-removal-{}-{tag}", std::process::id()));
++            fs::create_dir(&root).unwrap();
++            Self(root)
++        }
++    }
++    impl Drop for Scratch {
++        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
++    }
++
++    #[test]
++    fn removes_only_selected_and_reports_missing() {
++        let root = Scratch::new("selected");
++        let selected = root.0.join("selected");
++        let sibling = root.0.join("sibling");
++        let missing = root.0.join("missing");
++        fs::create_dir(&selected).unwrap();
++        fs::create_dir(&sibling).unwrap();
++        fs::write(selected.join("base.apk"), b"fixture").unwrap();
++        let outcome = remove_paths(vec![selected.clone(), missing.clone()]).unwrap();
++        assert_eq!(outcome.removed, vec![selected.clone()]);
++        assert_eq!(outcome.absent, vec![missing]);
++        assert!(outcome.failed.is_empty());
++        assert!(!selected.exists() && sibling.is_dir());
++    }
++
++    #[test]
++    fn symlinked_ancestor_rejects_entire_plan_before_removal() {
++        let root = Scratch::new("link");
++        let selected = root.0.join("selected");
++        let real = root.0.join("real");
++        let link = root.0.join("link");
++        fs::create_dir(&selected).unwrap();
++        fs::create_dir_all(real.join("data")).unwrap();
++        symlink(&real, &link).unwrap();
++        assert!(remove_paths(vec![selected.clone(), link.join("data")]).is_err());
++        assert!(selected.is_dir() && real.join("data").is_dir());
++    }
++}
+diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -7,6 +7,16 @@
+     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
+         let l = self.state.lang;
+         match action {
++            Action::AskRemoveApplication(data) => {
++                if self.screen() == Screen::ApplicationInfo
++                    && let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected))
++                    && skyward_app_records::removal::plan(package, data).is_ok()
++                {
++                    self.state.remove_application = Some((package.clone(), data));
++                    self.state.confirm = 0.0;
++                    self.refresh();
++                }
++            }
+             Action::ControlWlan => {
+                 if self.state.wlan.is_some() {
+                     return self.act(Action::Toggle(Switch::Wlan), now);
+@@ -142,11 +152,30 @@
+                     && m.problem.is_none() && !m.pending_update && !m.pending_removal
+                 { return vec![Effect::SetRootModule { expected: m.clone(), enabled: m.disabled }]; }
+             }
++            Action::ApplicationSearchPage(next) => {
++                if self.screen() == Screen::Search && self.state.application_search {
++                    self.state.application_search_page = if next {
++                        self.state.application_search_page.saturating_add(1)
++                    } else {
++                        self.state.application_search_page.saturating_sub(1)
++                    };
++                    self.refresh();
++                }
++            }
+             Action::SearchApplications => {
++                self.state.application_search_page = 0;
+                 self.state.application_search = true;
+                 self.state.search.clear();
+                 self.state.layer = Layer::Letters;
+                 self.open(Screen::Search);
++            }
++            Action::ExportApplicationApk => {
++                if self.screen() == Screen::ApplicationInfo
++                    && let Some(package) = self.state.applications.as_ref().ok()
++                        .and_then(|rows| rows.get(self.state.application_selected))
++                {
++                    return vec![Effect::ExportApplicationApk(package.clone())];
++                }
+             }
+             Action::OpenApplicationDirectory => {
+                 if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) {
+@@ -171,13 +200,19 @@
+             }
+             Action::ApplicationsPage(next) => {
+                 let count = self.state.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| application_matches(p, self.state.applications_filter)).count());
+-                let last = count.saturating_sub(1) / 12;
++                let last = count.saturating_sub(1) / application_page_size(&self.theme());
+                 self.state.applications_page = if next { (self.state.applications_page + 1).min(last) } else { self.state.applications_page.saturating_sub(1) };
+                 self.refresh();
+             }
+             Action::ApplicationInfo(index) => {
++                self.state.remove_application = None;
+                 self.state.application_selected = index;
++                self.state.application_icon = None;
+                 self.open(Screen::ApplicationInfo);
++                if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(index))
++                {
++                    return vec![Effect::ReadApplicationLabel(package.clone())];
++                }
+             }
+             Action::RefreshRootModules => return vec![Effect::ReadRootModules],
+             Action::AskRootModuleDirectory => {
+@@ -606,6 +641,7 @@
+                 }
+             }
+             Action::ClearSearch => {
++                self.state.application_search_page = 0;
+                 self.state.search.clear();
+                 self.edits += 1;
+                 self.refresh();
+@@ -904,6 +940,9 @@
+     /// that takes one away: into the field where its cursor stands, or
+     /// onto the end of the lock's code.
+     fn typed(&mut self, ch: Option<char>) {
++        if self.screen() == Screen::Search && self.state.application_search {
++            self.state.application_search_page = 0;
++        }
+         if self.screen() == Screen::Decrypt {
+             match ch {
+                 Some(ch) => self.state.code.push(ch),
+@@ -946,7 +985,9 @@
+             Cap::Show(layer) => self.state.layer = layer,
+             Cap::Enter => match self.screen() {
+                 Screen::Search if self.state.application_search => {
+-                    if let Some(index) = self.state.applications.as_ref().ok().and_then(|rows| skyward_app_records::query::matching_indices(rows, self.state.applications_filter, &self.state.search).first().copied()) {
++                    if let Some(index) = self.frame.as_ref().and_then(|frame| frame.hits.iter().find_map(|hit| {
++                        if let Action::ApplicationInfo(index) = hit.action { Some(index) } else { None }
++                    })) {
+                         return self.act(Action::ApplicationInfo(index), now);
+                     }
+                 }
+@@ -1129,6 +1170,13 @@
+                     self.state.root_module_directory_confirm = false;
+                     fx.extend(self.act(Action::OpenRootModuleDirectory, now));
+                 }
++            }
++            Confirm::RemoveApplication => {
++                if self.screen() == Screen::ApplicationInfo
++                    && let Some((expected, data)) = self.state.remove_application.take()
++                    && self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) == Some(&expected)
++                    && skyward_app_records::removal::plan(&expected, data).is_ok()
++                { fx.push(Effect::RemoveApplication { expected, data }); }
+             }
+             Confirm::RemoveRootModule => {
+                 if self.screen() == Screen::RootModuleDetail
+diff --git a/crates/skyward-ui/src/app/input.rs b/crates/skyward-ui/src/app/input.rs
+--- a/crates/skyward-ui/src/app/input.rs
++++ b/crates/skyward-ui/src/app/input.rs
+@@ -347,6 +347,16 @@
+                             fx.extend(self.act(action.expect("a field answers the finger on it"), now));
+                             self.drag_caret(field, x, now + CARET_CREEP_MS)
+                         }
++                        // A horizontal swipe can start inside a page too.
++                        // Field caret handling above, and Slider/Confirm drag states,
++                        // retain priority over navigation.
++                        _ if !split && dx.abs() > m.dp(28.0) && dx.abs() > dy.abs() * 1.5
++                            && self.can_edge_back() && !self.menu_open()
++                            && !matches!(action, Some(Action::Edit(_))) => {
++                            self.dirty = true;
++                            Drag::Edge { start: x0 + sidebar_w, from_left: dx > 0.0,
++                                armed: dx.abs() > m.dp(BACK_SWIPE_DP), x: x + sidebar_w, cy: y0 - m.dp(CUE_LIFT_DP) }
++                        }
+                         // A finger sliding off a choice of a list open
+                         // over the page lets the choice go, and the page
+                         // under the list stays where it is.
+@@ -1382,4 +1392,116 @@
+         assert!(app.control_drag_progress.is_some());
+         assert_eq!(app.deadline(1100), app.idle_due(), "a held finger waits for input, not animation frames");
+     }
+-}
+\ No newline at end of file
++}
++#[cfg(test)]
++mod full_page_back_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn slider_and_confirmation_keep_horizontal_drag_ownership() {
++        let (f,i)=(fonts(),info());
++        for screen in [Screen::Settings,Screen::Reboot] {
++            let mut app=App::new(Screen::Home,W,H,PPD);
++            app.open(screen);
++            let action=if screen==Screen::Settings {Action::Slider(Slider::Brightness)}else{Action::Confirm(Confirm::Reboot)};
++            let rect=app.frame(&f,&i).hits.iter().find(|h|h.action==action).unwrap().rect;
++            let x=rect.x+rect.h/2.0;
++            let y=rect.y+rect.h/2.0;
++            app.touch(Touch::Down(0,x,y),&f,2000);
++            app.touch(Touch::Move(0,x+app.theme().m.dp(60.0),y),&f,2100);
++            assert_eq!(app.screen(),screen);
++            if screen==Screen::Settings {assert!(matches!(app.drag,Drag::Slider(..)));}
++            else {assert!(matches!(app.drag,Drag::Confirm{..}));assert!(app.state.confirm>0.0);}
++        }
++    }
++
++    #[test]
++    fn one_large_move_is_enough_and_short_swipe_cancels() {
++        let (f,i)=(fonts(),info());
++        for (distance, returns) in [(160.0,true),(32.0,false)] {
++            for direction in [-1.0,1.0] {
++                let mut app=App::new(Screen::Home,W,H,PPD);
++                app.open(Screen::Advanced);app.frame(&f,&i);
++                let (x,y)=(W as f32/2.0,H as f32*0.6);
++                app.touch(Touch::Down(0,x,y),&f,2000);
++                app.touch(Touch::Move(0,x+direction*app.theme().m.dp(distance),y),&f,2100);
++                app.touch(Touch::Up(0),&f,2200);
++                assert_eq!(app.screen(),if returns {Screen::Home}else{Screen::Advanced});
++            }
++        }
++    }
++
++    #[test]
++    fn centre_swipe_returns_in_both_directions_and_at_multiple_heights() {
++        let (f, i) = (fonts(), info());
++        for direction in [-1.0, 1.0] {
++            for fraction in [0.35, 0.6, 0.8] {
++                let mut app = App::new(Screen::Home, W, H, PPD);
++                app.open(Screen::Advanced);
++                app.frame(&f, &i);
++                let x = W as f32 / 2.0;
++                let y = H as f32 * fraction;
++                app.touch(Touch::Down(0, x, y), &f, 2000);
++                app.touch(Touch::Move(0, x + direction * app.theme().m.dp(36.0), y), &f, 2050);
++                app.touch(Touch::Move(0, x + direction * app.theme().m.dp(160.0), y), &f, 2100);
++                app.touch(Touch::Up(0), &f, 2200);
++                assert_eq!(app.screen(), Screen::Home, "direction={direction}, height={fraction}");
++            }
++        }
++    }
++    #[test]
++    fn vertical_motion_and_home_swipes_do_not_navigate() {
++        let (f, i) = (fonts(), info());
++        for screen in [Screen::Home, Screen::Advanced] {
++            let mut app = App::new(Screen::Home, W, H, PPD);
++            if screen != Screen::Home { app.open(screen); }
++            app.frame(&f, &i);
++            let (x,y) = (W as f32 / 2.0, H as f32 * 0.6);
++            app.touch(Touch::Down(0,x,y),&f,2000);
++            let (dx,dy) = if screen == Screen::Home { (200.0,0.0) } else { (10.0,-200.0) };
++            app.touch(Touch::Move(0,x+dx,y+dy),&f,2100);
++            app.touch(Touch::Up(0),&f,2200);
++            assert_eq!(app.screen(),screen);
++        }
++    }
++}
++#[cfg(test)]
++mod removal_confirmation_tests {
++    use super::*;
++    use crate::app::testing::*;
++
++    #[test]
++    fn removed_app_returns_to_list_without_selecting_its_neighbour() {
++        let mut app = App::new(Screen::Applications, W, H, PPD);
++        let records = skyward_app_records::parse(br#"<packages><package name="com.a"/><package name="com.b"/></packages>"#).unwrap();
++        let removed = records[0].clone();
++        let remaining = records[1].clone();
++        app.applications_loaded(Ok(records));
++        app.act(Action::ApplicationInfo(0), 1000);
++        app.application_files_removed(&removed, 1100);
++        assert_eq!(app.screen(), Screen::Applications);
++        assert_eq!(app.state.applications.as_ref().unwrap(), &[remaining]);
++        assert_eq!(app.state.application_selected, usize::MAX);
++    }
++
++
++    #[test]
++    fn confirmation_needs_the_same_user_application() {
++        let mut app = App::new(Screen::ApplicationInfo, W, H, PPD);
++        let package = skyward_app_records::Package {
++            name: "com.example.app".into(), label: None, version: "1".into(),
++            code_path: "/data/app/com.example.app-code".into(),
++            category: skyward_app_records::Category::User, installed_ms: None, updated_ms: None,
++        };
++        app.state.applications = Ok(vec![package.clone()]);
++        assert!(app.confirmed(Confirm::RemoveApplication, 1000).is_empty());
++        assert!(app.act(Action::AskRemoveApplication(true), 1100).is_empty());
++        app.state.applications.as_mut().unwrap()[0].version = "2".into();
++        assert!(app.confirmed(Confirm::RemoveApplication, 1200).is_empty());
++        app.state.applications = Ok(vec![package.clone()]);
++        app.act(Action::AskRemoveApplication(false), 1300);
++        assert_eq!(app.confirmed(Confirm::RemoveApplication, 1400),
++            vec![Effect::RemoveApplication { expected: package, data: false }]);
++        assert!(app.confirmed(Confirm::RemoveApplication, 1500).is_empty());
++    }
++}
+diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -234,6 +234,7 @@
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Confirm {
++    RemoveApplication,
+     OpenRootModuleDirectory,
+     RemoveRootModule,
+     Reboot,
+@@ -279,6 +280,7 @@
+ /// What a control does when touched.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum Action {
++    AskRemoveApplication(bool),
+     ControlWlan,
+     ControlScreenshot,
+     ControlSleep,
+@@ -295,7 +297,9 @@
+     CancelWallpaperAppearance,
+     ResetWallpaperAppearance,
+     SearchApplications,
++    ApplicationSearchPage(bool),
+     OpenApplicationDirectory,
++    ExportApplicationApk,
+     RefreshApplications,
+     ApplicationsPage(bool),
+     ApplicationsFilter(u8),
+@@ -550,11 +554,14 @@
+ /// Work the runtime carries out on the UI's behalf.
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum Effect {
++    RemoveApplication { expected: skyward_app_records::Package, data: bool },
+     ReadWallpaperGallery(String),
+     ReadWallpaperThumbnails,
+     DecodeWallpaperPreview(String),
+     StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
+     ReadApplications,
++    ReadApplicationLabel(skyward_app_records::Package),
++    ExportApplicationApk(skyward_app_records::Package),
+     ReadRootModules,
+     RemoveRootModule { expected: skyward_modules::root_manager::Entry },
+     SetRootModule { expected: skyward_modules::root_manager::Entry, enabled: bool },
+@@ -2006,12 +2013,34 @@
+     }
+ }
+ impl App {
++    pub fn application_files_removed(&mut self, package: &skyward_app_records::Package, now: u64) -> Vec<Effect> {
++        let selected = self.state.applications.as_ref().ok()
++            .and_then(|rows| rows.get(self.state.application_selected)) == Some(package);
++        if let Ok(rows) = &mut self.state.applications {
++            rows.retain(|row| row != package);
++        }
++        self.state.application_selected = usize::MAX;
++        self.state.remove_application = None;
++        self.state.confirm = 0.0;
++        self.refresh();
++        if selected && self.screen() == Screen::ApplicationInfo {
++            self.back(now)
++        } else {
++            Vec::new()
++        }
++    }
++
+     pub fn applications_loaded(&mut self, records: Result<Vec<skyward_app_records::Package>, String>) {
+         self.state.application_label_generation = self.state.application_label_generation.wrapping_add(1);
+         self.state.applications = records;
++        self.state.application_icon = None;
+         self.state.applications_page = 0;
+         self.refresh();
+     }
++}
++
++pub(crate) fn application_page_size(t: &Theme) -> usize {
++    ((t.m.h as f32 / t.m.dp(72.0)).floor() as usize).clamp(3, 16)
+ }
+ 
+ pub fn application_matches(p: &skyward_app_records::Package, filter: u8) -> bool {
+diff --git a/crates/skyward-ui/src/app/state.rs b/crates/skyward-ui/src/app/state.rs
+--- a/crates/skyward-ui/src/app/state.rs
++++ b/crates/skyward-ui/src/app/state.rs
+@@ -121,11 +121,14 @@
+     /// it could not.
+     pub applications: Result<Vec<skyward_app_records::Package>, String>,
+     pub application_search: bool,
++    pub application_search_page: usize,
+     /// Generation of the current application-label request; stale worker results are ignored.
+     pub application_label_generation: u64,
+     pub applications_page: usize,
+     pub applications_filter: u8,
+     pub application_selected: usize,
++    pub application_icon: Option<crate::wallpaper::Wallpaper>,
++    pub remove_application: Option<(skyward_app_records::Package, bool)>,
+     pub mounts: Result<Vec<MountRow>, String>,
+     pub mount_failure: Option<MountFailure>,
+     /// Which of [`BACKUP_PARTS`] a backup takes.
+@@ -346,10 +349,13 @@
+             appearance_edit: None,
+             applications: Ok(Vec::new()),
+             application_search: false,
++            application_search_page: 0,
+             application_label_generation: 0,
+             applications_page: 0,
+             applications_filter: 0,
+             application_selected: 0,
++            application_icon: None,
++            remove_application: None,
+             mounts: Ok(Vec::new()),
+             mount_failure: None,
+             backup: [true, true, false, false, true],
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -147,6 +147,7 @@
+         Confirm::Backup => (confirm::BACK_UP, false),
+         Confirm::Restore => (confirm::RESTORE, true),
+         Confirm::OpenRootModuleDirectory => (confirm::OPEN_DIRECTORY, false),
++        Confirm::RemoveApplication => (confirm::DELETE, true),
+         Confirm::RemoveRootModule => (confirm::DELETE, true),
+         Confirm::Slot => (confirm::SWITCH, true),
+         Confirm::FactoryReset => {
+@@ -1878,8 +1879,14 @@
+             Ok(records) => {
+                 let indices = skyward_app_records::query::matching_indices(records, s.applications_filter, &s.search);
+                 let available = (kb_top - top).max(0.0);
+-                let max_rows = (available / m.dp(72.0)).floor() as usize;
+-                let indices: Vec<_> = indices.into_iter().take(max_rows).collect();
++                let pager_height = m.dp(44.0);
++                let row_height = m.dp(84.0);
++                let full_rows = (available / row_height).floor() as usize;
++                let paginate = indices.len() > full_rows && available >= pager_height + row_height;
++                let max_rows = if paginate { ((available - pager_height) / row_height).floor() as usize } else { full_rows };
++                let last = indices.len().saturating_sub(1) / max_rows.max(1);
++                let page = if paginate { s.application_search_page.min(last) } else { 0 };
++                let indices: Vec<_> = indices.into_iter().skip(page * max_rows).take(max_rows).collect();
+                 let rows: Vec<Row> = indices.iter().map(|&index| {
+                     let package = &records[index];
+                     Row::new(package.label.as_deref().unwrap_or(&package.name)).subtitle(&package.name)
+@@ -1889,7 +1896,22 @@
+                 } else {
+                     let list = widgets::list(&mut c,t,f,top,&rows);
+                     for (&rect, &index) in list.rows.iter().zip(&indices) {
+-                        if rect.y + rect.h <= kb_top { out.push(Hit { rect, action: Action::ApplicationInfo(index) }); }
++                        let limit = if paginate { kb_top - pager_height } else { kb_top };
++                        if rect.y + rect.h <= limit { out.push(Hit { rect, action: Action::ApplicationInfo(index) }); }
++                    }
++                    if paginate {
++                        let y = kb_top - pager_height;
++                        let width = (m.w as f32 - 2.0 * m.margin) / 3.0;
++                        let previous = l.among("上一页", "上一頁", "Previous");
++                        let next = l.among("下一页", "下一頁", "Next");
++                        for (column, label, enabled) in [(0, previous, page > 0), (2, next, page < last)] {
++                            let x = m.margin + column as f32 * width;
++                            let rect = Rect::new(x, y, width, pager_height);
++                            c.fill_round_rect(x, y, width, pager_height, m.dp(8.0), t.pal.card);
++                            c.text_top(&f.body, label, x + m.dp(6.0), y + m.dp(8.0), m.sub_px, t.pal.text, Some((width - m.dp(12.0)).max(0.0)));
++                            if enabled { out.push(Hit { rect, action: Action::ApplicationSearchPage(column == 2) }); }
++                        }
++                        c.text_top(&f.body, &format!("{} / {}", page + 1, last + 1), m.margin + width + m.dp(6.0), y + m.dp(8.0), m.sub_px, t.pal.text, Some(width));
+                     }
+                 }
+             }
+@@ -4449,9 +4471,10 @@
+         Err(why) => y=widgets::paragraph(&mut c,t,f,y,why),
+         Ok(all) => {
+             let shown: Vec<_> = all.iter().enumerate().filter(|(_,p)| crate::app::application_matches(p,s.applications_filter)).collect();
+-            let last=shown.len().saturating_sub(1)/12;
++            let page_size = crate::app::application_page_size(t);
++            let last = shown.len().saturating_sub(1) / page_size;
+             let page=s.applications_page.min(last);
+-            let slice: Vec<_> = shown.into_iter().skip(page*12).take(12).collect();
++            let slice: Vec<_> = shown.into_iter().skip(page * page_size).take(page_size).collect();
+             let rows: Vec<Row> = slice.iter().map(|(_,p)| Row::new(p.label.as_deref().unwrap_or(&p.name)).subtitle(&p.name)).collect();
+             let list=widgets::list(&mut c,t,f,y,&rows);
+             let actions: Vec<Action> = slice.iter().map(|(index,_)| Action::ApplicationInfo(*index)).collect();
+@@ -4478,18 +4501,55 @@
+             || l.among("未知", "未知", "Unknown").to_string(),
+             |value| fmt::stamp((value / 1000) as i64, s.zone()));
+         let facts=[
++            (l.among("名称", "名稱", "Name"), p.label.clone().unwrap_or_else(|| p.name.clone())),
+             (l.among("包名", "套件名", "Package"),p.name.clone()),
+             (l.among("版本代码", "版本代碼", "Version code"),p.version.clone()),
+             (l.among("安装时间", "安裝時間", "Installed"),time(p.installed_ms)),
+             (l.among("更新时间", "更新時間", "Updated"),time(p.updated_ms)),
+             (l.among("安装路径", "安裝路徑", "Path"),p.code_path.clone()),
+         ];
+-        y=widgets::info_card(&mut c,t,f,y,&facts);
++        let edge = t.m.dp(48.0).round() as u32;
++        let left = t.m.margin.round() as u32;
++        if let Some(icon) = &s.application_icon {
++            icon.paint_thumbnail(&mut c, left, y.round() as u32, edge);
++        } else {
++            icons::tile(&mut c, t, left as f32, y, BLUE, Icon::Folder);
++        }
++        y = widgets::info_card(&mut c,t,f,y + edge as f32 + t.m.card_gap,&facts);
+         let directory=widgets::list(&mut c,t,f,y+t.m.card_gap,&[
+             Row::new(l.among("打开安装目录", "開啟安裝目錄", "Open installation directory")),
+         ]);
+         out.extend(hits(&directory.rows,&[Action::OpenApplicationDirectory]));
+         y=directory.bottom;
++        if s.place_open(Place::Storage) {
++            let export = widgets::list(&mut c,t,f,y+t.m.card_gap,&[
++                Row::new(l.among("导出主 APK", "匯出主 APK", "Export base APK")),
++            ]);
++            out.extend(hits(&export.rows, &[Action::ExportApplicationApk]));
++            y = export.bottom;
++        }
++        if skyward_app_records::removal::plan(p, false).is_ok() {
++            let actions = widgets::list(&mut c,t,f,y+t.m.card_gap,&[
++                Row::new(l.among("强制移除安装文件（保留数据）", "強制移除安裝檔（保留資料）", "Remove installation files; keep data")),
++                Row::new(l.among("强制移除安装文件及主用户数据", "強制移除安裝檔及主使用者資料", "Remove installation and primary-user data")),
++            ]);
++            out.extend(hits(&actions.rows,&[Action::AskRemoveApplication(false),Action::AskRemoveApplication(true)]));
++            y=actions.bottom;
++            if let Some((expected, data)) = &s.remove_application
++                && expected == p
++            {
++                let warning = if *data {
++                    l.among("将删除安装文件和主用户私有数据，无法撤销。不是安卓正常卸载，包记录、多用户和外部文件可能残留。", "將刪除安裝檔與主使用者私有資料，無法復原；套件記錄等可能殘留。", "Deletes installation and primary-user private data irreversibly. Not a PackageManager uninstall; records and other users may remain.")
++                } else {
++                    l.among("仅删除安装文件。保留的数据仍可能被安卓启动清理；包记录可能残留。这不是正常卸载。", "僅刪安裝檔，資料仍可能於安卓啟動時被清理，並非正常解除安裝。", "Deletes installation files only. Android may later clear retained data; package records may remain. Not a normal uninstall.")
++                };
++                y=widgets::paragraph(&mut c,t,f,y+t.m.card_gap,warning);
++                let (label,danger)=confirm_label(Confirm::RemoveApplication,s);
++                let track=widgets::confirm(&mut c,t,f,y+t.m.card_gap,label,danger,s.confirm);
++                out.push(Hit{rect:track,action:Action::Confirm(Confirm::RemoveApplication)});
++                y=track.y+track.h;
++            }
++        }
+     }
+     Frame::new(t,fit(c,t,y),out,l.among("应用详情", "應用詳情", "Application"),top)
+ }
