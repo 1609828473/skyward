@@ -347,6 +347,16 @@ impl App {
                             fx.extend(self.act(action.expect("a field answers the finger on it"), now));
                             self.drag_caret(field, x, now + CARET_CREEP_MS)
                         }
+                        // A horizontal swipe can start inside a page too.
+                        // Field caret handling above, and Slider/Confirm drag states,
+                        // retain priority over navigation.
+                        _ if !split && dx.abs() > m.dp(28.0) && dx.abs() > dy.abs() * 1.5
+                            && self.can_edge_back() && !self.menu_open()
+                            && !matches!(action, Some(Action::Edit(_))) => {
+                            self.dirty = true;
+                            Drag::Edge { start: x0 + sidebar_w, from_left: dx > 0.0,
+                                armed: dx.abs() > m.dp(BACK_SWIPE_DP), x: x + sidebar_w, cy: y0 - m.dp(CUE_LIFT_DP) }
+                        }
                         // A finger sliding off a choice of a list open
                         // over the page lets the choice go, and the page
                         // under the list stays where it is.
@@ -1381,5 +1391,117 @@ mod control_follow_cleanup_tests {
         assert!(app.control_transition.is_some());
         assert!(app.control_drag_progress.is_some());
         assert_eq!(app.deadline(1100), app.idle_due(), "a held finger waits for input, not animation frames");
+    }
+}
+#[cfg(test)]
+mod full_page_back_tests {
+    use super::*;
+    use crate::app::testing::*;
+    #[test]
+    fn slider_and_confirmation_keep_horizontal_drag_ownership() {
+        let (f,i)=(fonts(),info());
+        for screen in [Screen::Settings,Screen::Reboot] {
+            let mut app=App::new(Screen::Home,W,H,PPD);
+            app.open(screen);
+            let action=if screen==Screen::Settings {Action::Slider(Slider::Brightness)}else{Action::Confirm(Confirm::Reboot)};
+            let rect=app.frame(&f,&i).hits.iter().find(|h|h.action==action).unwrap().rect;
+            let x=rect.x+rect.h/2.0;
+            let y=rect.y+rect.h/2.0;
+            app.touch(Touch::Down(0,x,y),&f,2000);
+            app.touch(Touch::Move(0,x+app.theme().m.dp(60.0),y),&f,2100);
+            assert_eq!(app.screen(),screen);
+            if screen==Screen::Settings {assert!(matches!(app.drag,Drag::Slider(..)));}
+            else {assert!(matches!(app.drag,Drag::Confirm{..}));assert!(app.state.confirm>0.0);}
+        }
+    }
+
+    #[test]
+    fn one_large_move_is_enough_and_short_swipe_cancels() {
+        let (f,i)=(fonts(),info());
+        for (distance, returns) in [(160.0,true),(32.0,false)] {
+            for direction in [-1.0,1.0] {
+                let mut app=App::new(Screen::Home,W,H,PPD);
+                app.open(Screen::Advanced);app.frame(&f,&i);
+                let (x,y)=(W as f32/2.0,H as f32*0.6);
+                app.touch(Touch::Down(0,x,y),&f,2000);
+                app.touch(Touch::Move(0,x+direction*app.theme().m.dp(distance),y),&f,2100);
+                app.touch(Touch::Up(0),&f,2200);
+                assert_eq!(app.screen(),if returns {Screen::Home}else{Screen::Advanced});
+            }
+        }
+    }
+
+    #[test]
+    fn centre_swipe_returns_in_both_directions_and_at_multiple_heights() {
+        let (f, i) = (fonts(), info());
+        for direction in [-1.0, 1.0] {
+            for fraction in [0.35, 0.6, 0.8] {
+                let mut app = App::new(Screen::Home, W, H, PPD);
+                app.open(Screen::Advanced);
+                app.frame(&f, &i);
+                let x = W as f32 / 2.0;
+                let y = H as f32 * fraction;
+                app.touch(Touch::Down(0, x, y), &f, 2000);
+                app.touch(Touch::Move(0, x + direction * app.theme().m.dp(36.0), y), &f, 2050);
+                app.touch(Touch::Move(0, x + direction * app.theme().m.dp(160.0), y), &f, 2100);
+                app.touch(Touch::Up(0), &f, 2200);
+                assert_eq!(app.screen(), Screen::Home, "direction={direction}, height={fraction}");
+            }
+        }
+    }
+    #[test]
+    fn vertical_motion_and_home_swipes_do_not_navigate() {
+        let (f, i) = (fonts(), info());
+        for screen in [Screen::Home, Screen::Advanced] {
+            let mut app = App::new(Screen::Home, W, H, PPD);
+            if screen != Screen::Home { app.open(screen); }
+            app.frame(&f, &i);
+            let (x,y) = (W as f32 / 2.0, H as f32 * 0.6);
+            app.touch(Touch::Down(0,x,y),&f,2000);
+            let (dx,dy) = if screen == Screen::Home { (200.0,0.0) } else { (10.0,-200.0) };
+            app.touch(Touch::Move(0,x+dx,y+dy),&f,2100);
+            app.touch(Touch::Up(0),&f,2200);
+            assert_eq!(app.screen(),screen);
+        }
+    }
+}
+#[cfg(test)]
+mod removal_confirmation_tests {
+    use super::*;
+    use crate::app::testing::*;
+
+    #[test]
+    fn removed_app_returns_to_list_without_selecting_its_neighbour() {
+        let mut app = App::new(Screen::Applications, W, H, PPD);
+        let records = skyward_app_records::parse(br#"<packages><package name="com.a"/><package name="com.b"/></packages>"#).unwrap();
+        let removed = records[0].clone();
+        let remaining = records[1].clone();
+        app.applications_loaded(Ok(records));
+        app.act(Action::ApplicationInfo(0), 1000);
+        app.application_files_removed(&removed, 1100);
+        assert_eq!(app.screen(), Screen::Applications);
+        assert_eq!(app.state.applications.as_ref().unwrap(), &[remaining]);
+        assert_eq!(app.state.application_selected, usize::MAX);
+    }
+
+
+    #[test]
+    fn confirmation_needs_the_same_user_application() {
+        let mut app = App::new(Screen::ApplicationInfo, W, H, PPD);
+        let package = skyward_app_records::Package {
+            name: "com.example.app".into(), label: None, version: "1".into(),
+            code_path: "/data/app/com.example.app-code".into(),
+            category: skyward_app_records::Category::User, installed_ms: None, updated_ms: None,
+        };
+        app.state.applications = Ok(vec![package.clone()]);
+        assert!(app.confirmed(Confirm::RemoveApplication, 1000).is_empty());
+        assert!(app.act(Action::AskRemoveApplication(true), 1100).is_empty());
+        app.state.applications.as_mut().unwrap()[0].version = "2".into();
+        assert!(app.confirmed(Confirm::RemoveApplication, 1200).is_empty());
+        app.state.applications = Ok(vec![package.clone()]);
+        app.act(Action::AskRemoveApplication(false), 1300);
+        assert_eq!(app.confirmed(Confirm::RemoveApplication, 1400),
+            vec![Effect::RemoveApplication { expected: package, data: false }]);
+        assert!(app.confirmed(Confirm::RemoveApplication, 1500).is_empty());
     }
 }

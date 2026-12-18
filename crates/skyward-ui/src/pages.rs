@@ -147,6 +147,7 @@ pub fn confirm_label(which: Confirm, s: &State) -> (&'static str, bool) {
         Confirm::Backup => (confirm::BACK_UP, false),
         Confirm::Restore => (confirm::RESTORE, true),
         Confirm::OpenRootModuleDirectory => (confirm::OPEN_DIRECTORY, false),
+        Confirm::RemoveApplication => (confirm::DELETE, true),
         Confirm::RemoveRootModule => (confirm::DELETE, true),
         Confirm::Slot => (confirm::SWITCH, true),
         Confirm::FactoryReset => {
@@ -1878,8 +1879,14 @@ pub fn search(cx: &Ctx) -> Frame {
             Ok(records) => {
                 let indices = skyward_app_records::query::matching_indices(records, s.applications_filter, &s.search);
                 let available = (kb_top - top).max(0.0);
-                let max_rows = (available / m.dp(72.0)).floor() as usize;
-                let indices: Vec<_> = indices.into_iter().take(max_rows).collect();
+                let pager_height = m.dp(44.0);
+                let row_height = m.dp(84.0);
+                let full_rows = (available / row_height).floor() as usize;
+                let paginate = indices.len() > full_rows && available >= pager_height + row_height;
+                let max_rows = if paginate { ((available - pager_height) / row_height).floor() as usize } else { full_rows };
+                let last = indices.len().saturating_sub(1) / max_rows.max(1);
+                let page = if paginate { s.application_search_page.min(last) } else { 0 };
+                let indices: Vec<_> = indices.into_iter().skip(page * max_rows).take(max_rows).collect();
                 let rows: Vec<Row> = indices.iter().map(|&index| {
                     let package = &records[index];
                     Row::new(package.label.as_deref().unwrap_or(&package.name)).subtitle(&package.name)
@@ -1889,7 +1896,22 @@ pub fn search(cx: &Ctx) -> Frame {
                 } else {
                     let list = widgets::list(&mut c,t,f,top,&rows);
                     for (&rect, &index) in list.rows.iter().zip(&indices) {
-                        if rect.y + rect.h <= kb_top { out.push(Hit { rect, action: Action::ApplicationInfo(index) }); }
+                        let limit = if paginate { kb_top - pager_height } else { kb_top };
+                        if rect.y + rect.h <= limit { out.push(Hit { rect, action: Action::ApplicationInfo(index) }); }
+                    }
+                    if paginate {
+                        let y = kb_top - pager_height;
+                        let width = (m.w as f32 - 2.0 * m.margin) / 3.0;
+                        let previous = l.among("上一页", "上一頁", "Previous");
+                        let next = l.among("下一页", "下一頁", "Next");
+                        for (column, label, enabled) in [(0, previous, page > 0), (2, next, page < last)] {
+                            let x = m.margin + column as f32 * width;
+                            let rect = Rect::new(x, y, width, pager_height);
+                            c.fill_round_rect(x, y, width, pager_height, m.dp(8.0), t.pal.card);
+                            c.text_top(&f.body, label, x + m.dp(6.0), y + m.dp(8.0), m.sub_px, t.pal.text, Some((width - m.dp(12.0)).max(0.0)));
+                            if enabled { out.push(Hit { rect, action: Action::ApplicationSearchPage(column == 2) }); }
+                        }
+                        c.text_top(&f.body, &format!("{} / {}", page + 1, last + 1), m.margin + width + m.dp(6.0), y + m.dp(8.0), m.sub_px, t.pal.text, Some(width));
                     }
                 }
             }
@@ -4449,9 +4471,10 @@ pub fn applications(cx: &Ctx) -> Frame {
         Err(why) => y=widgets::paragraph(&mut c,t,f,y,why),
         Ok(all) => {
             let shown: Vec<_> = all.iter().enumerate().filter(|(_,p)| crate::app::application_matches(p,s.applications_filter)).collect();
-            let last=shown.len().saturating_sub(1)/12;
+            let page_size = crate::app::application_page_size(t);
+            let last = shown.len().saturating_sub(1) / page_size;
             let page=s.applications_page.min(last);
-            let slice: Vec<_> = shown.into_iter().skip(page*12).take(12).collect();
+            let slice: Vec<_> = shown.into_iter().skip(page * page_size).take(page_size).collect();
             let rows: Vec<Row> = slice.iter().map(|(_,p)| Row::new(p.label.as_deref().unwrap_or(&p.name)).subtitle(&p.name)).collect();
             let list=widgets::list(&mut c,t,f,y,&rows);
             let actions: Vec<Action> = slice.iter().map(|(index,_)| Action::ApplicationInfo(*index)).collect();
@@ -4478,18 +4501,55 @@ pub fn application_info(cx: &Ctx) -> Frame {
             || l.among("未知", "未知", "Unknown").to_string(),
             |value| fmt::stamp((value / 1000) as i64, s.zone()));
         let facts=[
+            (l.among("名称", "名稱", "Name"), p.label.clone().unwrap_or_else(|| p.name.clone())),
             (l.among("包名", "套件名", "Package"),p.name.clone()),
             (l.among("版本代码", "版本代碼", "Version code"),p.version.clone()),
             (l.among("安装时间", "安裝時間", "Installed"),time(p.installed_ms)),
             (l.among("更新时间", "更新時間", "Updated"),time(p.updated_ms)),
             (l.among("安装路径", "安裝路徑", "Path"),p.code_path.clone()),
         ];
-        y=widgets::info_card(&mut c,t,f,y,&facts);
+        let edge = t.m.dp(48.0).round() as u32;
+        let left = t.m.margin.round() as u32;
+        if let Some(icon) = &s.application_icon {
+            icon.paint_thumbnail(&mut c, left, y.round() as u32, edge);
+        } else {
+            icons::tile(&mut c, t, left as f32, y, BLUE, Icon::Folder);
+        }
+        y = widgets::info_card(&mut c,t,f,y + edge as f32 + t.m.card_gap,&facts);
         let directory=widgets::list(&mut c,t,f,y+t.m.card_gap,&[
             Row::new(l.among("打开安装目录", "開啟安裝目錄", "Open installation directory")),
         ]);
         out.extend(hits(&directory.rows,&[Action::OpenApplicationDirectory]));
         y=directory.bottom;
+        if s.place_open(Place::Storage) {
+            let export = widgets::list(&mut c,t,f,y+t.m.card_gap,&[
+                Row::new(l.among("导出主 APK", "匯出主 APK", "Export base APK")),
+            ]);
+            out.extend(hits(&export.rows, &[Action::ExportApplicationApk]));
+            y = export.bottom;
+        }
+        if skyward_app_records::removal::plan(p, false).is_ok() {
+            let actions = widgets::list(&mut c,t,f,y+t.m.card_gap,&[
+                Row::new(l.among("强制移除安装文件（保留数据）", "強制移除安裝檔（保留資料）", "Remove installation files; keep data")),
+                Row::new(l.among("强制移除安装文件及主用户数据", "強制移除安裝檔及主使用者資料", "Remove installation and primary-user data")),
+            ]);
+            out.extend(hits(&actions.rows,&[Action::AskRemoveApplication(false),Action::AskRemoveApplication(true)]));
+            y=actions.bottom;
+            if let Some((expected, data)) = &s.remove_application
+                && expected == p
+            {
+                let warning = if *data {
+                    l.among("将删除安装文件和主用户私有数据，无法撤销。不是安卓正常卸载，包记录、多用户和外部文件可能残留。", "將刪除安裝檔與主使用者私有資料，無法復原；套件記錄等可能殘留。", "Deletes installation and primary-user private data irreversibly. Not a PackageManager uninstall; records and other users may remain.")
+                } else {
+                    l.among("仅删除安装文件。保留的数据仍可能被安卓启动清理；包记录可能残留。这不是正常卸载。", "僅刪安裝檔，資料仍可能於安卓啟動時被清理，並非正常解除安裝。", "Deletes installation files only. Android may later clear retained data; package records may remain. Not a normal uninstall.")
+                };
+                y=widgets::paragraph(&mut c,t,f,y+t.m.card_gap,warning);
+                let (label,danger)=confirm_label(Confirm::RemoveApplication,s);
+                let track=widgets::confirm(&mut c,t,f,y+t.m.card_gap,label,danger,s.confirm);
+                out.push(Hit{rect:track,action:Action::Confirm(Confirm::RemoveApplication)});
+                y=track.y+track.h;
+            }
+        }
     }
     Frame::new(t,fit(c,t,y),out,l.among("应用详情", "應用詳情", "Application"),top)
 }

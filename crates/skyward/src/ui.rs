@@ -3082,6 +3082,128 @@ impl Pages<'_> {
                 self.app.refresh();
                 return Ok(vec![Effect::ReadWallpaperThumbnails]);
             }
+            Effect::RemoveApplication { expected, data } => {
+                let result = (|| -> Result<skyward_app_records::removal_io::Outcome> {
+                    use std::io::Read;
+                    ensure!(self.app.state.data.storage_open(), "Unlock data first");
+                    ensure!(!self.fastboot && self.installer.is_none() && self.eraser.is_none()
+                        && self.backuper.is_none() && self.worker.is_none() && self.part_worker.is_none()
+                        && self.merger.is_none() && self.relabeler.is_none()
+                        && !self.systems_worker.as_ref().is_some_and(systems::Worker::busy), "Storage is busy");
+                    let mut bytes=Vec::new();
+                    let file=fs::File::open("/data/system/packages.xml")?;
+                    ensure!(file.metadata()?.is_file(), "Package records are not a regular file");
+                    file.take(16*1024*1024+1).read_to_end(&mut bytes)?;
+                    let records=skyward_app_records::parse(&bytes)?;
+                    let current=records.iter().find(|p|p.name==expected.name).context("Application record disappeared; refresh first")?;
+                    let mut expected_record = expected.clone();
+                    expected_record.label = None;
+                    ensure!(current == &expected_record, "Application changed; refresh and confirm again");
+                    skyward_app_records::removal_io::execute(current, data)
+                })();
+                let mut follow = Vec::new();
+                if result.is_ok() && matches!(fs::symlink_metadata(&expected.code_path),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+                {
+                    follow = self.app.application_files_removed(&expected, now);
+                }
+                let message=match result {
+                    Ok(outcome)=>format!("强制移除文件结果 / File removal: removed={}, absent={}, failed={}{}",
+                        outcome.removed.len(),outcome.absent.len(),outcome.failed.len(),
+                        outcome.failed.iter().map(|(path,why)|format!("\n{}: {why}",path.display())).collect::<String>()),
+                    Err(error)=>format!("强制移除未执行 / Not performed: {error:#}"),
+                };
+                self.app.state.remove_application=None;
+                self.app.refresh();
+                self.app.report(&message,now);
+                return Ok(follow);
+            }
+            Effect::ReadApplicationLabel(package) => {
+                use std::os::unix::fs::OpenOptionsExt;
+                let read = || -> Result<fs::File> {
+                    let code = Path::new(&package.code_path);
+                    ensure!(code.is_absolute(), "Invalid APK path");
+                    let path = if code.extension().is_some_and(|ext| ext == "apk") {
+                        code.to_path_buf()
+                    } else { code.join("base.apk") }.canonicalize()?;
+                    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
+                        .iter().any(|root| path.starts_with(root)), "Invalid APK location");
+                    let file = fs::OpenOptions::new().read(true)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+                    ensure!(file.metadata()?.is_file(), "Not a regular APK");
+                    Ok(file)
+                };
+                if self.app.screen() == Screen::ApplicationInfo
+                    && self.app.state.applications.as_ref().ok()
+                        .and_then(|rows| rows.get(self.app.state.application_selected)) == Some(&package)
+                {
+                    let (label, icon) = match read() {
+                        Ok(file) => {
+                            let label = if package.label.is_none() {
+                                file.try_clone().ok().and_then(|copy| skyward_app_records::archive::label_from_apk_file(copy).ok().flatten())
+                            } else { None };
+                            let icon = skyward_app_records::archive::icon_from_apk_file(file).ok().flatten()
+                                .and_then(|png| skyward_ui::wallpaper::Wallpaper::decode(&png, (128, 128)).ok())
+                                .map(|icon| icon.thumbnail(128));
+                            (label, icon)
+                        }
+                        Err(_) => (None, None),
+                    };
+                    self.app.state.application_icon = icon;
+                    if let Some(label) = label
+                        && let Ok(rows) = &mut self.app.state.applications
+                        && let Some(row) = rows.get_mut(self.app.state.application_selected)
+                    {
+                        row.label = Some(label);
+                    }
+                    self.app.refresh();
+                }
+            }
+            Effect::ExportApplicationApk(package) => {
+                let result = (|| -> Result<PathBuf> {
+                    use std::io::Read;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    const LIMIT: u64 = 512 * 1024 * 1024;
+                    ensure!(self.app.state.place_open(Place::Storage), "Unlock internal storage first");
+                    ensure!(!self.fastboot && self.installer.is_none() && self.eraser.is_none()
+                        && self.backuper.is_none() && self.worker.is_none() && self.part_worker.is_none()
+                        && self.merger.is_none() && self.relabeler.is_none()
+                        && !self.systems_worker.as_ref().is_some_and(systems::Worker::busy), "Storage is busy");
+                    ensure!(!package.name.is_empty() && package.name.len() <= 240
+                        && package.name.split('.').all(|part| !part.is_empty())
+                        && package.name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')), "Invalid package name");
+                    let code = Path::new(&package.code_path);
+                    ensure!(code.is_absolute() && !code.components().any(|c| matches!(c, std::path::Component::ParentDir)), "Invalid APK path");
+                    let source = if code.extension().is_some_and(|ext| ext == "apk") { code.to_path_buf() } else { code.join("base.apk") };
+                    let source = source.canonicalize()?;
+                    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
+                        .iter().any(|root| source.starts_with(root)), "APK is outside supported installation folders");
+                    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(source)?;
+                    let meta = file.metadata()?;
+                    ensure!(meta.is_file() && meta.len() <= LIMIT, "APK is not a regular file or exceeds 512 MiB");
+                    let storage = Path::new(skyward_crypto::data::SDCARD).canonicalize()?;
+                    let directory = storage.join(DOWNLOADS);
+                    skyward_files::make_folders(&directory, Ownership::Shared)?;
+                    ensure!(directory.canonicalize()? == directory, "Export folder is a symbolic link");
+                    let path = directory.join(format!("{}.apk", package.name));
+                    let mut output = skyward_files::make_file(&path, Ownership::Shared)?;
+                    let copied = (|| -> Result<()> {
+                        let count = std::io::copy(&mut file.take(LIMIT + 1), &mut output)?;
+                        ensure!(count == meta.len(), "APK size changed during export");
+                        output.sync_all()?;
+                        Ok(())
+                    })();
+                    drop(output);
+                    if copied.is_err() { let _ = fs::remove_file(&path); }
+                    copied?;
+                    Ok(path)
+                })();
+                let message = match result {
+                    Ok(path) => format!("已导出主 APK / Base APK exported: {}", path.display()),
+                    Err(error) => format!("导出失败 / Export failed: {error:#}"),
+                };
+                self.app.report(&message, now);
+            }
             Effect::ReadApplications => {
                 let result = (|| -> Result<Vec<skyward_app_records::Package>> {
                     ensure!(self.app.state.data.storage_open(), "请先解密内部存储 / Unlock data first");
@@ -3091,6 +3213,13 @@ impl Pages<'_> {
                     let mut bytes = Vec::new();
                     file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
                     let mut rows=skyward_app_records::parse(&bytes)?;
+                    // PackageManager records can outlive the installation files.
+                    // Keep unreadable/unknown entries; hide only confirmed missing user installations.
+                    rows.retain(|package| {
+                        skyward_app_records::removal::plan(package, false).is_err()
+                            || !matches!(fs::symlink_metadata(&package.code_path),
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+                    });
                     skyward_app_records::sort_recent(&mut rows);
                     Ok(rows)
                 })().map_err(|e|format!("{e:#}"));

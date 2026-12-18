@@ -234,6 +234,7 @@ pub enum Screen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
+    RemoveApplication,
     OpenRootModuleDirectory,
     RemoveRootModule,
     Reboot,
@@ -279,6 +280,7 @@ pub enum Confirm {
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    AskRemoveApplication(bool),
     ControlWlan,
     ControlScreenshot,
     ControlSleep,
@@ -295,7 +297,9 @@ pub enum Action {
     CancelWallpaperAppearance,
     ResetWallpaperAppearance,
     SearchApplications,
+    ApplicationSearchPage(bool),
     OpenApplicationDirectory,
+    ExportApplicationApk,
     RefreshApplications,
     ApplicationsPage(bool),
     ApplicationsFilter(u8),
@@ -550,11 +554,14 @@ pub enum Shot {
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    RemoveApplication { expected: skyward_app_records::Package, data: bool },
     ReadWallpaperGallery(String),
     ReadWallpaperThumbnails,
     DecodeWallpaperPreview(String),
     StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
     ReadApplications,
+    ReadApplicationLabel(skyward_app_records::Package),
+    ExportApplicationApk(skyward_app_records::Package),
     ReadRootModules,
     RemoveRootModule { expected: skyward_modules::root_manager::Entry },
     SetRootModule { expected: skyward_modules::root_manager::Entry, enabled: bool },
@@ -2006,12 +2013,34 @@ impl App {
     }
 }
 impl App {
+    pub fn application_files_removed(&mut self, package: &skyward_app_records::Package, now: u64) -> Vec<Effect> {
+        let selected = self.state.applications.as_ref().ok()
+            .and_then(|rows| rows.get(self.state.application_selected)) == Some(package);
+        if let Ok(rows) = &mut self.state.applications {
+            rows.retain(|row| row != package);
+        }
+        self.state.application_selected = usize::MAX;
+        self.state.remove_application = None;
+        self.state.confirm = 0.0;
+        self.refresh();
+        if selected && self.screen() == Screen::ApplicationInfo {
+            self.back(now)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn applications_loaded(&mut self, records: Result<Vec<skyward_app_records::Package>, String>) {
         self.state.application_label_generation = self.state.application_label_generation.wrapping_add(1);
         self.state.applications = records;
+        self.state.application_icon = None;
         self.state.applications_page = 0;
         self.refresh();
     }
+}
+
+pub(crate) fn application_page_size(t: &Theme) -> usize {
+    ((t.m.h as f32 / t.m.dp(72.0)).floor() as usize).clamp(3, 16)
 }
 
 pub fn application_matches(p: &skyward_app_records::Package, filter: u8) -> bool {

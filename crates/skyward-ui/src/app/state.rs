@@ -121,11 +121,14 @@ pub struct State {
     /// it could not.
     pub applications: Result<Vec<skyward_app_records::Package>, String>,
     pub application_search: bool,
+    pub application_search_page: usize,
     /// Generation of the current application-label request; stale worker results are ignored.
     pub application_label_generation: u64,
     pub applications_page: usize,
     pub applications_filter: u8,
     pub application_selected: usize,
+    pub application_icon: Option<crate::wallpaper::Wallpaper>,
+    pub remove_application: Option<(skyward_app_records::Package, bool)>,
     pub mounts: Result<Vec<MountRow>, String>,
     pub mount_failure: Option<MountFailure>,
     /// Which of [`BACKUP_PARTS`] a backup takes.
@@ -346,10 +349,13 @@ impl Default for State {
             appearance_edit: None,
             applications: Ok(Vec::new()),
             application_search: false,
+            application_search_page: 0,
             application_label_generation: 0,
             applications_page: 0,
             applications_filter: 0,
             application_selected: 0,
+            application_icon: None,
+            remove_application: None,
             mounts: Ok(Vec::new()),
             mount_failure: None,
             backup: [true, true, false, false, true],

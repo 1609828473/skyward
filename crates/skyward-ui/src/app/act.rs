@@ -7,6 +7,16 @@ impl App {
     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
+            Action::AskRemoveApplication(data) => {
+                if self.screen() == Screen::ApplicationInfo
+                    && let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected))
+                    && skyward_app_records::removal::plan(package, data).is_ok()
+                {
+                    self.state.remove_application = Some((package.clone(), data));
+                    self.state.confirm = 0.0;
+                    self.refresh();
+                }
+            }
             Action::ControlWlan => {
                 if self.state.wlan.is_some() {
                     return self.act(Action::Toggle(Switch::Wlan), now);
@@ -142,11 +152,30 @@ impl App {
                     && m.problem.is_none() && !m.pending_update && !m.pending_removal
                 { return vec![Effect::SetRootModule { expected: m.clone(), enabled: m.disabled }]; }
             }
+            Action::ApplicationSearchPage(next) => {
+                if self.screen() == Screen::Search && self.state.application_search {
+                    self.state.application_search_page = if next {
+                        self.state.application_search_page.saturating_add(1)
+                    } else {
+                        self.state.application_search_page.saturating_sub(1)
+                    };
+                    self.refresh();
+                }
+            }
             Action::SearchApplications => {
+                self.state.application_search_page = 0;
                 self.state.application_search = true;
                 self.state.search.clear();
                 self.state.layer = Layer::Letters;
                 self.open(Screen::Search);
+            }
+            Action::ExportApplicationApk => {
+                if self.screen() == Screen::ApplicationInfo
+                    && let Some(package) = self.state.applications.as_ref().ok()
+                        .and_then(|rows| rows.get(self.state.application_selected))
+                {
+                    return vec![Effect::ExportApplicationApk(package.clone())];
+                }
             }
             Action::OpenApplicationDirectory => {
                 if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) {
@@ -171,13 +200,19 @@ impl App {
             }
             Action::ApplicationsPage(next) => {
                 let count = self.state.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| application_matches(p, self.state.applications_filter)).count());
-                let last = count.saturating_sub(1) / 12;
+                let last = count.saturating_sub(1) / application_page_size(&self.theme());
                 self.state.applications_page = if next { (self.state.applications_page + 1).min(last) } else { self.state.applications_page.saturating_sub(1) };
                 self.refresh();
             }
             Action::ApplicationInfo(index) => {
+                self.state.remove_application = None;
                 self.state.application_selected = index;
+                self.state.application_icon = None;
                 self.open(Screen::ApplicationInfo);
+                if let Some(package) = self.state.applications.as_ref().ok().and_then(|rows| rows.get(index))
+                {
+                    return vec![Effect::ReadApplicationLabel(package.clone())];
+                }
             }
             Action::RefreshRootModules => return vec![Effect::ReadRootModules],
             Action::AskRootModuleDirectory => {
@@ -606,6 +641,7 @@ impl App {
                 }
             }
             Action::ClearSearch => {
+                self.state.application_search_page = 0;
                 self.state.search.clear();
                 self.edits += 1;
                 self.refresh();
@@ -904,6 +940,9 @@ impl App {
     /// that takes one away: into the field where its cursor stands, or
     /// onto the end of the lock's code.
     fn typed(&mut self, ch: Option<char>) {
+        if self.screen() == Screen::Search && self.state.application_search {
+            self.state.application_search_page = 0;
+        }
         if self.screen() == Screen::Decrypt {
             match ch {
                 Some(ch) => self.state.code.push(ch),
@@ -946,7 +985,9 @@ impl App {
             Cap::Show(layer) => self.state.layer = layer,
             Cap::Enter => match self.screen() {
                 Screen::Search if self.state.application_search => {
-                    if let Some(index) = self.state.applications.as_ref().ok().and_then(|rows| skyward_app_records::query::matching_indices(rows, self.state.applications_filter, &self.state.search).first().copied()) {
+                    if let Some(index) = self.frame.as_ref().and_then(|frame| frame.hits.iter().find_map(|hit| {
+                        if let Action::ApplicationInfo(index) = hit.action { Some(index) } else { None }
+                    })) {
                         return self.act(Action::ApplicationInfo(index), now);
                     }
                 }
@@ -1129,6 +1170,13 @@ impl App {
                     self.state.root_module_directory_confirm = false;
                     fx.extend(self.act(Action::OpenRootModuleDirectory, now));
                 }
+            }
+            Confirm::RemoveApplication => {
+                if self.screen() == Screen::ApplicationInfo
+                    && let Some((expected, data)) = self.state.remove_application.take()
+                    && self.state.applications.as_ref().ok().and_then(|rows| rows.get(self.state.application_selected)) == Some(&expected)
+                    && skyward_app_records::removal::plan(&expected, data).is_ok()
+                { fx.push(Effect::RemoveApplication { expected, data }); }
             }
             Confirm::RemoveRootModule => {
                 if self.screen() == Screen::RootModuleDetail

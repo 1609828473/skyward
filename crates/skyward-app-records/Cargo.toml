@@ -8,5 +8,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 quick-xml = "0.38"
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+apk-info-axml = "=1.1.1"
 [lib]
 path = "lib.rs"

@@ -1,6 +1,10 @@
 //! Read-only package records. No installation or removal operations.
 mod abx;
 pub mod query;
+pub mod label;
+pub mod archive;
+pub mod removal;
+pub mod removal_io;
 
 
 
