@@ -432,6 +432,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.state.data = Data::Open;
+        tap(&mut app, &f, &i, Action::Open(Screen::BackupCenter));
         tap(&mut app, &f, &i, Action::Open(Screen::Wipe));
         assert_eq!(app.state.sizes.of, Some((true, true)));
         app.wipe_measured(Part::Media, 9_000_000_000);
@@ -460,6 +461,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
+        tap(&mut app, &f, &i, Action::Open(Screen::BackupCenter));
         tap(&mut app, &f, &i, Action::Open(Screen::Wipe));
         tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset));
         assert_eq!(app.state.sizes.of, Some((false, false)));
@@ -585,11 +587,13 @@ mod tests {
     fn the_wipe_page_looks_for_the_backups_and_the_second_system_wiping_takes() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
+        tap(&mut app, &f, &i, Action::Open(Screen::BackupCenter));
         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Wipe)), vec![Effect::FindBackups { storage: false, usb: false }, Effect::MeasureWipe]);
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.state.dual_boot = true;
         app.state.data = Data::Open;
         let looked = vec![Effect::FindBackups { storage: true, usb: false }, Effect::ReadSystems, Effect::MeasureWipe];
+        tap(&mut app, &f, &i, Action::Open(Screen::BackupCenter));
         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Wipe)), looked, "a phone that can hold a second system is asked of it");
     }
 

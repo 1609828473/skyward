@@ -136,6 +136,9 @@ pub(super) fn tap_button(app: &mut App, f: &Fonts, i: &DeviceInfo, now: u64) -> 
 /// to.
 pub(super) fn opened(screen: Screen, f: &Fonts, i: &DeviceInfo) -> App {
     let mut app = App::new(Screen::Home, W, H, PPD);
+    if screen == Screen::Wipe {
+        tap(&mut app, f, i, Action::Open(Screen::BackupCenter));
+    }
     tap(&mut app, f, i, Action::Open(screen));
     app
 }

@@ -1296,7 +1296,7 @@ mod tests {
         };
 
         // One finger holds a row of the sidebar; two more type.
-        let (settings, wipe) = (row(&app, Screen::Settings), row(&app, Screen::Wipe));
+        let (settings, advanced) = (row(&app, Screen::Settings), row(&app, Screen::Advanced));
         app.touch(Touch::Down(0, settings.0, settings.1), &f, 3000);
         let (x, y) = key(&mut app, 'w');
         app.touch(Touch::Down(1, x, y), &f, 3010);
@@ -1306,7 +1306,7 @@ mod tests {
         app.touch(Touch::Up(2), &f, 3040);
         assert_eq!(app.state.search, "wi");
         // Another finger on the sidebar works nothing there.
-        app.touch(Touch::Down(1, wipe.0, wipe.1), &f, 3050);
+        app.touch(Touch::Down(1, advanced.0, advanced.1), &f, 3050);
         app.touch(Touch::Up(1), &f, 3060);
         assert_eq!(app.screen(), Screen::Search);
         // The first finger lifting opens its row.
