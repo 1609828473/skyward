@@ -349,10 +349,9 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     ]);
     out.extend(hits(&utility.rows, &[Action::BeginWallpaperAppearance, Action::Open(Screen::Mount), Action::Open(Screen::Decrypt)]));
     y = utility.bottom + t.m.card_gap;
-    let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings];
+    let system_screens = [Screen::Advanced, Screen::Settings];
     let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
     system = widgets::list_active(&mut c, t, f, y, &[
-        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
     ], system_active);
@@ -4438,8 +4437,9 @@ pub fn backup_center(cx: &Ctx) -> Frame {
     let list = widgets::list(&mut c, t, f, top, &[
         Row::new(l.pick(texts::page::BACKUP)).icon(BLUE, Icon::Backup),
         Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
+        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
     ]);
-    let out = hits(&list.rows, &[Action::Open(Screen::Backup), Action::Open(Screen::Restore)]);
+    let out = hits(&list.rows, &[Action::Open(Screen::Backup), Action::Open(Screen::Restore), Action::Open(Screen::Wipe)]);
     Frame::new(t, fit(c, t, list.bottom), out, l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), top)
 }
 /// Existing managers stay on their original pages.
@@ -4577,7 +4577,7 @@ fn compact_control_center(cx: &Ctx) -> Frame {
         c.text_top(&f.body, label, x + t.m.dp(4.0), top + t.m.dp(8.0), t.m.sub_px, t.pal.text, Some(width - t.m.dp(8.0)));
         hits.push(Hit { rect: Rect::new(x, top, width, height), action });
     }
-    let y = top + t.m.dp(62.0);
+    let y = top + t.m.dp(44.0);
     let track_width = (t.m.w as f32 - 2.0 * margin - gap) / 2.0;
     for (index, (label, value, slider)) in [
         (l.pick(texts::settings::SCREEN_BRIGHTNESS), slider_place(s.brightness), Slider::Brightness),
@@ -4629,10 +4629,10 @@ pub fn control_center(cx: &Ctx) -> Frame {
         out.push(Hit{rect:Rect::new(x,top,width,h),action});
     }
     let network = s.wlan.as_ref().map_or(l.among("Wi-Fi 不可用", "Wi-Fi 無法使用", "Wi-Fi unavailable").to_string(), |w| fmt::wlan_value(l,w).to_string());
-    let network_bottom=widgets::footnote(&mut c,t,f,top+t.m.dp(104.0),&network);
-    let light=widgets::slider_card(&mut c,t,f,network_bottom+t.m.card_gap,Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
+    c.text_top(&f.value, &network, t.m.margin, top + t.m.dp(102.0), t.m.sub_px, t.pal.value, Some(t.m.w as f32 - 2.0 * t.m.margin));
+    let light=widgets::slider_card(&mut c,t,f,top+t.m.dp(124.0),Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
     out.push(Hit{rect:light.track,action:Action::Slider(Slider::Brightness)});
-    let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.card_gap,Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
+    let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.dp(8.0),Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
     out.push(Hit{rect:vibration.track,action:Action::Slider(Slider::Vibration)});
     Frame::new(t,fit(c,t,vibration.bottom),out,l.among("控制中心","控制中心","Control centre"),top)
 }

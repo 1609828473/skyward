@@ -1505,3 +1505,25 @@ mod removal_confirmation_tests {
         assert!(app.confirmed(Confirm::RemoveApplication, 1500).is_empty());
     }
 }
+
+#[cfg(test)]
+mod wipe_entry_location_tests {
+    use super::*;
+    use crate::app::testing::*;
+
+    #[test]
+    fn phone_home_routes_to_wipe_through_backup_center() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        let wipe = Action::Open(Screen::Wipe);
+        let center = Action::Open(Screen::BackupCenter);
+        assert!(!app.frame(&f, &i).hits.iter().any(|hit| hit.action == wipe));
+        assert!(app.frame(&f, &i).hits.iter().any(|hit| hit.action == center));
+        app.act(center, 1000);
+        assert!(app.frame(&f, &i).hits.iter().any(|hit| hit.action == wipe));
+        assert!(app.act(wipe, 1100).contains(&Effect::MeasureWipe));
+        assert_eq!(app.screen(), Screen::Wipe);
+        app.act(Action::Back, 1200);
+        assert_eq!(app.screen(), Screen::BackupCenter);
+    }
+}
