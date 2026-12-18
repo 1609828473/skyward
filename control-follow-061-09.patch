@@ -1,0 +1,316 @@
+diff --git a/crates/skyward-ui/src/app/control_transition.rs b/crates/skyward-ui/src/app/control_transition.rs
+--- a/crates/skyward-ui/src/app/control_transition.rs
++++ b/crates/skyward-ui/src/app/control_transition.rs
+@@ -7,6 +7,15 @@
+     duration: u64,
+ }
+ impl ControlTransition {
++    pub fn held(progress: f32) -> Self {
++        let progress = progress.clamp(0.0, 1.0);
++        Self { start: 0, from: progress, to: progress, duration: 1 }
++    }
++    pub fn settling(progress: f32, now: u64, open: bool) -> Self {
++        let from = progress.clamp(0.0, 1.0);
++        let to = if open { 1.0 } else { 0.0 };
++        Self { start: now, from, to, duration: (220.0 * (to - from).abs()).ceil().max(1.0) as u64 }
++    }
+     pub fn opening(now: u64) -> Self {
+         Self { start: now, from: 0.0, to: 1.0, duration: 180 }
+     }
+diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -1382,6 +1382,7 @@
+     control_background: Option<Canvas>,
+     control_transition: Option<ControlTransition>,
+     control_pull: Option<(u32, f32, f32)>,
++    control_drag_progress: Option<f32>,
+     finger: Option<u32>,
+     /// The fingers on keys of the on-screen keyboard and of the row above
+     /// it, each with its own key, in the order they came down.
+@@ -1521,6 +1522,7 @@
+             control_background: None,
+             control_transition: None,
+             control_pull: None,
++            control_drag_progress: None,
+             finger: None,
+             key_holds: Vec::new(),
+             tracker: Tracker::default(),
+@@ -1674,7 +1676,7 @@
+     pub fn deadline(&self, now: u64) -> Option<u64> {
+         let sliding = matches!(self.button, Some((_, Press::Slide { .. }))) && self.state.confirm < 1.0;
+         let moving = self.display_on
+-            && (self.control_transition.is_some()
++            && (self.control_transition.is_some_and(|_| self.control_drag_progress.is_none())
+                 || self.fling.is_some()
+                 || self.glide.is_some()
+                 || self.bounce.is_some()
+@@ -1752,7 +1754,7 @@
+     /// deadline goes away.
+     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
+         let mut fx = Vec::new();
+-        if let Some(transition) = self.control_transition {
++        if let Some(transition) = self.control_transition.filter(|_| self.control_drag_progress.is_none()) {
+             if transition.finished(now) {
+                 self.control_transition = None;
+                 if transition.is_closing() && self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+diff --git a/crates/skyward-ui/src/app/input.rs b/crates/skyward-ui/src/app/input.rs
+--- a/crates/skyward-ui/src/app/input.rs
++++ b/crates/skyward-ui/src/app/input.rs
+@@ -44,41 +44,61 @@
+             }
+             return Vec::new();
+         }
+-        // Reserve the narrow status-bar strip for the control-centre gesture.
+-        // Never turn the release of that gesture into a page tap.
++        // A single gesture owns the sheet until release; sliders never enter this path.
+         let centre = self.screen() == Screen::ControlCenter;
++        let handle = centre && self.frame.as_ref().is_some_and(|frame| {
++            let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(0.0, f32::max);
++            let cx = self.w as f32 / 2.0;
++            matches!(ev, Touch::Down(_, x, y) if y >= bottom && y <= bottom + self.theme().m.dp(24.0)
++                && (x - cx).abs() <= self.theme().m.dp(36.0))
++        });
+         match ev {
+             Touch::Down(id, x, y) if self.finger.is_none()
+-                && y <= self.theme().m.dp(32.0)
+-                && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled)
+-                && !self.charge_shown() => {
++                && (y <= self.theme().m.dp(32.0) || handle)
++                && !self.split_active()
++                && !matches!(self.screen(), Screen::Fastboot | Screen::CantStart | Screen::Unhandled) => {
+                 self.control_pull = Some((id, x, y));
++                self.finger = Some(id);
++                self.drag = Drag::Held;
++                self.control_drag_progress = Some(if centre { self.control_transition.map_or(1.0, |t| t.progress(now)) } else { 0.0 });
+                 self.stir(now);
+                 return Vec::new();
+             }
+             Touch::Move(id, x, y) if self.control_pull.is_some_and(|(held, _, _)| held == id) => {
+-                let (_, start_x, start_y) = self.control_pull.unwrap();
+-                let distance = self.theme().m.dp(52.0);
+-                if centre && start_y - y > distance && (x - start_x).abs() < distance {
++                let (_, _, start_y) = self.control_pull.unwrap();
++                let (_, start_x, _) = self.control_pull.unwrap();
++                let start = self.control_drag_progress.unwrap_or(0.0);
++                let travel = self.theme().m.dp(260.0).min(self.h as f32 * 0.65).max(1.0);
++                let dx = (x - start_x).abs();
++                let dy = (y - start_y).abs();
++                if dx > self.theme().m.dp(24.0) && dx > dy * 1.2 {
+                     self.control_pull = None;
+-                    self.end_turn();
+-                    let effects = self.act(Action::Back, now);
+-                    self.finger = Some(id);
+-                    self.drag = Drag::Held;
+-                    return effects;
+-                } else if !centre && y - start_y > distance && (x - start_x).abs() < distance {
+-                    self.control_pull = None;
++                    self.control_drag_progress = None;
++                    self.finger = None;
++                    self.drag = Drag::Idle;
++                    return Vec::new();
++                }
++                let progress = (start + (y - start_y) / travel).clamp(0.0, 1.0);
++                if !centre && progress > 0.0 {
+                     self.end_turn();
+                     self.open(Screen::ControlCenter);
+-                    self.refresh();
+-                    // Consume the finger until its release.
+-                    self.finger = Some(id);
+-                    self.drag = Drag::Held;
++                }
++                if self.screen() == Screen::ControlCenter {
++                    self.control_transition = Some(ControlTransition::held(progress));
++                    self.dirty = true;
+                 }
+                 return Vec::new();
+             }
+             Touch::Up(id) if self.control_pull.is_some_and(|(held, _, _)| held == id) => {
+                 self.control_pull = None;
++                self.finger = None;
++                self.drag = Drag::Idle;
++                self.control_drag_progress = None;
++                if self.screen() == Screen::ControlCenter {
++                    let progress = self.control_transition.map_or(1.0, |t| t.progress(now));
++                    self.control_transition = Some(ControlTransition::settling(progress, now, progress >= 0.45));
++                    self.dirty = true;
++                }
+                 return Vec::new();
+             }
+             _ => (),
+@@ -1075,11 +1095,12 @@
+         let mut app=App::new(Screen::Home,W,H,PPD);
+         app.open(Screen::ControlCenter);
+         let bottom=app.frame(&f,&i).hits.iter().map(|h|h.rect.y+h.rect.h).fold(0.0,f32::max);
+-        let y=bottom+app.theme().m.dp(24.0);
++        let y=bottom+app.theme().m.dp(40.0);
+         app.touch(Touch::Down(0,W as f32/2.0,y),&f,1000);
+         assert_eq!(app.screen(),Screen::ControlCenter);
+         app.touch(Touch::Up(0),&f,1010);
+-        app.tick(1200);
++        assert_eq!(app.screen(),Screen::ControlCenter);
++        app.tick(2000);
+         assert_eq!(app.screen(),Screen::Home);
+         assert!(app.control_transition.is_none());
+     }
+@@ -1259,3 +1280,106 @@
+         assert_ne!(images[0].1, images[1].1, "panel gap must retain underlying page colours");
+     }
+ }
++
++#[cfg(test)]
++mod control_follow_gesture_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn short_pull_is_held_until_release_then_returns_home() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        let mut canvas = Canvas::new(W, H);
++        app.compose(&mut canvas, &f, &i, "12:00", 1000);
++        let x = W as f32 / 2.0;
++        let start = app.theme().m.dp(12.0);
++        app.touch(Touch::Down(3, x, start), &f, 2000);
++        app.touch(Touch::Move(3, x, start + app.theme().m.dp(40.0)), &f, 2040);
++        let progress = app.control_transition.unwrap().progress(2040);
++        assert!(progress > 0.0 && progress < 0.45);
++        app.tick(2600);
++        assert_eq!(app.control_transition.unwrap().progress(2600), progress);
++        assert_eq!(app.screen(), Screen::ControlCenter);
++        app.touch(Touch::Up(3), &f, 2700);
++        app.tick(3100);
++        assert_eq!(app.screen(), Screen::Home);
++    }
++    #[test]
++    fn long_pull_opens_and_bottom_handle_closes() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        let x = W as f32 / 2.0;
++        let start = app.theme().m.dp(12.0);
++        let distance = app.theme().m.dp(260.0);
++        app.touch(Touch::Down(5, x, start), &f, 1000);
++        app.touch(Touch::Move(5, x, start + distance), &f, 1200);
++        app.touch(Touch::Up(5), &f, 1250);
++        app.tick(1600);
++        assert_eq!(app.screen(), Screen::ControlCenter);
++        let bottom = app.frame(&f, &i).hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(0.0, f32::max);
++        app.touch(Touch::Down(6, x, bottom + app.theme().m.dp(8.0)), &f, 2000);
++        app.touch(Touch::Move(6, x, bottom - distance), &f, 2200);
++        app.touch(Touch::Up(6), &f, 2250);
++        app.tick(2600);
++        assert_eq!(app.screen(), Screen::Home);
++    }
++}
++
++#[cfg(test)]
++mod control_follow_safety_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn horizontal_top_motion_does_not_open_or_drag_sheet() {
++        let (f, _) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        app.touch(Touch::Down(1, 200.0, 12.0), &f, 1000);
++        app.touch(Touch::Move(1, 500.0, 15.0), &f, 1050);
++        app.touch(Touch::Up(1), &f, 1100);
++        assert_eq!(app.screen(), Screen::Home);
++        assert!(app.control_transition.is_none());
++    }
++    #[test]
++    fn second_finger_cannot_take_over_sheet_handle() {
++        let (f, _) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        app.touch(Touch::Down(1, 200.0, 12.0), &f, 1000);
++        app.touch(Touch::Move(1, 200.0, 180.0), &f, 1100);
++        let progress = app.control_transition.unwrap().progress(1100);
++        app.touch(Touch::Down(2, 300.0, 20.0), &f, 1110);
++        app.touch(Touch::Move(2, 300.0, 340.0), &f, 1120);
++        assert_eq!(app.control_transition.unwrap().progress(1120), progress);
++        app.touch(Touch::Up(1), &f, 1200);
++        app.tick(1500);
++    }
++}
++
++#[cfg(test)]
++mod control_follow_cleanup_tests {
++    use super::*;
++    use crate::app::testing::*;
++    #[test]
++    fn screenshots_and_sleep_clear_an_in_progress_pull() {
++        let (f, _) = (fonts(), info());
++        for action in [Action::ControlScreenshot, Action::ControlSleep] {
++            let mut app = App::new(Screen::Home, W, H, PPD);
++            app.touch(Touch::Down(1, 200.0, 10.0), &f, 1000);
++            app.touch(Touch::Move(1, 200.0, 180.0), &f, 1100);
++            assert!(app.control_pull.is_some());
++            app.act(action, 1200);
++            assert!(app.control_pull.is_none());
++            assert!(app.control_drag_progress.is_none());
++            assert!(app.control_transition.is_none());
++        }
++    }
++    #[test]
++    fn dragging_is_event_driven_and_does_not_schedule_frame_spin() {
++        let (f, _) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        app.touch(Touch::Down(1, 200.0, 10.0), &f, 1000);
++        app.touch(Touch::Move(1, 200.0, 180.0), &f, 1100);
++        assert!(app.control_transition.is_some());
++        assert!(app.control_drag_progress.is_some());
++        assert_eq!(app.deadline(1100), app.idle_due(), "a held finger waits for input, not animation frames");
++    }
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/app/draw.rs b/crates/skyward-ui/src/app/draw.rs
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -219,7 +219,7 @@
+             out.put(self.control_background.as_ref().expect("background prepared"), 0);
+             let shade = Rgba::rgb(0, 0, 0).with_alpha((60.0 * progress) as u8);
+             out.shade_rows(0, out.h, |_, _| shade);
+-            let offset = (-t.m.dp(48.0) * (1.0 - progress)).round() as i32;
++            let offset = (-(bottom + t.m.dp(24.0)) * (1.0 - progress)).round() as i32;
+             let base_top = t.m.dp(32.0);
+             let panel_top = base_top + offset as f32;
+             out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg.with_alpha(175));
+@@ -227,6 +227,8 @@
+             // a control page taller than the display, especially with an offset.
+             let held = layer.held();
+             out.overlay_rows(&layer, held.start as i32, held.end as i32, offset + held.start as i32);
++            let handle_y = bottom - t.m.dp(8.0) + offset as f32;
++            out.fill_round_rect(out.w as f32 / 2.0 - t.m.dp(22.0), handle_y, t.m.dp(44.0), t.m.dp(4.0), t.m.dp(2.0), t.pal.text.with_alpha(150));
+             widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
+             if self.toast.as_ref().is_some_and(|message| now >= message.1) {
+                 self.toast = None;
+diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -14,6 +14,10 @@
+                 self.say(l.among("此设备未配置 Wi-Fi", "此裝置未設定 Wi-Fi", "Wi-Fi is not configured"), now);
+             }
+             Action::ControlSleep => {
++                self.control_pull = None;
++                self.control_drag_progress = None;
++                self.finger = None;
++                self.drag = Drag::Idle;
+                 self.control_transition = None;
+                 self.control_background = None;
+                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+@@ -26,6 +30,10 @@
+                 self.sleep(now);
+             }
+             Action::ControlScreenshot => {
++                self.control_pull = None;
++                self.control_drag_progress = None;
++                self.finger = None;
++                self.drag = Drag::Idle;
+                 self.control_transition = None;
+                 self.control_background = None;
+                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
+@@ -1283,4 +1291,4 @@
+         app.act(Action::Open(Screen::Search),1000);
+         assert!(!app.state.application_search);
+     }
+-}
++}
+\ No newline at end of file
