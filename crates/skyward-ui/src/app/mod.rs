@@ -1382,6 +1382,7 @@ pub struct App {
     control_background: Option<Canvas>,
     control_transition: Option<ControlTransition>,
     control_pull: Option<(u32, f32, f32)>,
+    control_drag_progress: Option<f32>,
     finger: Option<u32>,
     /// The fingers on keys of the on-screen keyboard and of the row above
     /// it, each with its own key, in the order they came down.
@@ -1521,6 +1522,7 @@ impl App {
             control_background: None,
             control_transition: None,
             control_pull: None,
+            control_drag_progress: None,
             finger: None,
             key_holds: Vec::new(),
             tracker: Tracker::default(),
@@ -1674,7 +1676,7 @@ impl App {
     pub fn deadline(&self, now: u64) -> Option<u64> {
         let sliding = matches!(self.button, Some((_, Press::Slide { .. }))) && self.state.confirm < 1.0;
         let moving = self.display_on
-            && (self.control_transition.is_some()
+            && (self.control_transition.is_some_and(|_| self.control_drag_progress.is_none())
                 || self.fling.is_some()
                 || self.glide.is_some()
                 || self.bounce.is_some()
@@ -1752,7 +1754,7 @@ impl App {
     /// deadline goes away.
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if let Some(transition) = self.control_transition {
+        if let Some(transition) = self.control_transition.filter(|_| self.control_drag_progress.is_none()) {
             if transition.finished(now) {
                 self.control_transition = None;
                 if transition.is_closing() && self.screen() == Screen::ControlCenter && self.stack.len() > 1 {

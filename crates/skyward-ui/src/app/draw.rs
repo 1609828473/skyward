@@ -219,7 +219,7 @@ impl App {
             out.put(self.control_background.as_ref().expect("background prepared"), 0);
             let shade = Rgba::rgb(0, 0, 0).with_alpha((60.0 * progress) as u8);
             out.shade_rows(0, out.h, |_, _| shade);
-            let offset = (-t.m.dp(48.0) * (1.0 - progress)).round() as i32;
+            let offset = (-(bottom + t.m.dp(24.0)) * (1.0 - progress)).round() as i32;
             let base_top = t.m.dp(32.0);
             let panel_top = base_top + offset as f32;
             out.fill_round_rect(t.m.margin / 2.0, panel_top, out.w as f32 - t.m.margin, bottom - offset as f32 - panel_top, t.m.dp(28.0), t.pal.bg.with_alpha(175));
@@ -227,6 +227,8 @@ impl App {
             // a control page taller than the display, especially with an offset.
             let held = layer.held();
             out.overlay_rows(&layer, held.start as i32, held.end as i32, offset + held.start as i32);
+            let handle_y = bottom - t.m.dp(8.0) + offset as f32;
+            out.fill_round_rect(out.w as f32 / 2.0 - t.m.dp(22.0), handle_y, t.m.dp(44.0), t.m.dp(4.0), t.m.dp(2.0), t.pal.text.with_alpha(150));
             widgets::status_bar(out, &t, f, &self.bar(clock, info), t.pal.status);
             if self.toast.as_ref().is_some_and(|message| now >= message.1) {
                 self.toast = None;

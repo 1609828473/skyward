@@ -7,6 +7,15 @@ pub struct ControlTransition {
     duration: u64,
 }
 impl ControlTransition {
+    pub fn held(progress: f32) -> Self {
+        let progress = progress.clamp(0.0, 1.0);
+        Self { start: 0, from: progress, to: progress, duration: 1 }
+    }
+    pub fn settling(progress: f32, now: u64, open: bool) -> Self {
+        let from = progress.clamp(0.0, 1.0);
+        let to = if open { 1.0 } else { 0.0 };
+        Self { start: now, from, to, duration: (220.0 * (to - from).abs()).ceil().max(1.0) as u64 }
+    }
     pub fn opening(now: u64) -> Self {
         Self { start: now, from: 0.0, to: 1.0, duration: 180 }
     }

@@ -14,6 +14,10 @@ impl App {
                 self.say(l.among("此设备未配置 Wi-Fi", "此裝置未設定 Wi-Fi", "Wi-Fi is not configured"), now);
             }
             Action::ControlSleep => {
+                self.control_pull = None;
+                self.control_drag_progress = None;
+                self.finger = None;
+                self.drag = Drag::Idle;
                 self.control_transition = None;
                 self.control_background = None;
                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
@@ -26,6 +30,10 @@ impl App {
                 self.sleep(now);
             }
             Action::ControlScreenshot => {
+                self.control_pull = None;
+                self.control_drag_progress = None;
+                self.finger = None;
+                self.drag = Drag::Idle;
                 self.control_transition = None;
                 self.control_background = None;
                 if self.screen() == Screen::ControlCenter && self.stack.len() > 1 {
