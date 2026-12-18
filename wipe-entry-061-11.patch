@@ -1,0 +1,78 @@
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -349,10 +349,9 @@
+     ]);
+     out.extend(hits(&utility.rows, &[Action::BeginWallpaperAppearance, Action::Open(Screen::Mount), Action::Open(Screen::Decrypt)]));
+     y = utility.bottom + t.m.card_gap;
+-    let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings];
++    let system_screens = [Screen::Advanced, Screen::Settings];
+     let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
+     system = widgets::list_active(&mut c, t, f, y, &[
+-        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
+         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
+         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
+     ], system_active);
+@@ -4438,8 +4437,9 @@
+     let list = widgets::list(&mut c, t, f, top, &[
+         Row::new(l.pick(texts::page::BACKUP)).icon(BLUE, Icon::Backup),
+         Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
++        Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
+     ]);
+-    let out = hits(&list.rows, &[Action::Open(Screen::Backup), Action::Open(Screen::Restore)]);
++    let out = hits(&list.rows, &[Action::Open(Screen::Backup), Action::Open(Screen::Restore), Action::Open(Screen::Wipe)]);
+     Frame::new(t, fit(c, t, list.bottom), out, l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), top)
+ }
+ /// Existing managers stay on their original pages.
+@@ -4577,7 +4577,7 @@
+         c.text_top(&f.body, label, x + t.m.dp(4.0), top + t.m.dp(8.0), t.m.sub_px, t.pal.text, Some(width - t.m.dp(8.0)));
+         hits.push(Hit { rect: Rect::new(x, top, width, height), action });
+     }
+-    let y = top + t.m.dp(62.0);
++    let y = top + t.m.dp(44.0);
+     let track_width = (t.m.w as f32 - 2.0 * margin - gap) / 2.0;
+     for (index, (label, value, slider)) in [
+         (l.pick(texts::settings::SCREEN_BRIGHTNESS), slider_place(s.brightness), Slider::Brightness),
+@@ -4629,10 +4629,10 @@
+         out.push(Hit{rect:Rect::new(x,top,width,h),action});
+     }
+     let network = s.wlan.as_ref().map_or(l.among("Wi-Fi 不可用", "Wi-Fi 無法使用", "Wi-Fi unavailable").to_string(), |w| fmt::wlan_value(l,w).to_string());
+-    let network_bottom=widgets::footnote(&mut c,t,f,top+t.m.dp(104.0),&network);
+-    let light=widgets::slider_card(&mut c,t,f,network_bottom+t.m.card_gap,Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
++    c.text_top(&f.value, &network, t.m.margin, top + t.m.dp(102.0), t.m.sub_px, t.pal.value, Some(t.m.w as f32 - 2.0 * t.m.margin));
++    let light=widgets::slider_card(&mut c,t,f,top+t.m.dp(124.0),Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
+     out.push(Hit{rect:light.track,action:Action::Slider(Slider::Brightness)});
+-    let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.card_gap,Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
++    let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.dp(8.0),Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
+     out.push(Hit{rect:vibration.track,action:Action::Slider(Slider::Vibration)});
+     Frame::new(t,fit(c,t,vibration.bottom),out,l.among("控制中心","控制中心","Control centre"),top)
+ }
+diff --git a/crates/skyward-ui/src/app/input.rs b/crates/skyward-ui/src/app/input.rs
+--- a/crates/skyward-ui/src/app/input.rs
++++ b/crates/skyward-ui/src/app/input.rs
+@@ -1505,3 +1505,25 @@
+         assert!(app.confirmed(Confirm::RemoveApplication, 1500).is_empty());
+     }
+ }
++
++#[cfg(test)]
++mod wipe_entry_location_tests {
++    use super::*;
++    use crate::app::testing::*;
++
++    #[test]
++    fn phone_home_routes_to_wipe_through_backup_center() {
++        let (f, i) = (fonts(), info());
++        let mut app = App::new(Screen::Home, W, H, PPD);
++        let wipe = Action::Open(Screen::Wipe);
++        let center = Action::Open(Screen::BackupCenter);
++        assert!(!app.frame(&f, &i).hits.iter().any(|hit| hit.action == wipe));
++        assert!(app.frame(&f, &i).hits.iter().any(|hit| hit.action == center));
++        app.act(center, 1000);
++        assert!(app.frame(&f, &i).hits.iter().any(|hit| hit.action == wipe));
++        assert!(app.act(wipe, 1100).contains(&Effect::MeasureWipe));
++        assert_eq!(app.screen(), Screen::Wipe);
++        app.act(Action::Back, 1200);
++        assert_eq!(app.screen(), Screen::BackupCenter);
++    }
++}

@@ -1,0 +1,16 @@
+{
+  "branch": "port/upstream-0.6.1-dada",
+  "patch_sha256": "51c1f7a3f829d4d00dbc6c4ea4af8b8f64919a42086b1bd97db0488ae6659c7d",
+  "files": [
+    {
+      "path": "crates/skyward-ui/src/pages.rs",
+      "before": "2ef8f7c7662d398b9f57d59a17a805821388a096e7725ff8f407c441dda1762d",
+      "after": "833c9b60b011394b2b7d9829a6a225d3082e81a5f8a9ae32550fb247d2ab4d96"
+    },
+    {
+      "path": "crates/skyward-ui/src/app/input.rs",
+      "before": "6ceae85a42f78d1e0fa609598a45a7ded399df681e4504f1123ac3b1348a7aaa",
+      "after": "4f3e57134743dd7c17d027412069de1ea8c62885297ea5989b4438f5b77f9046"
+    }
+  ]
+}
