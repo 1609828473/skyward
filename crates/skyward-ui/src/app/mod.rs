@@ -560,6 +560,7 @@ pub enum Effect {
     DecodeWallpaperPreview(String),
     StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
     ReadApplications,
+    ReadApplicationPageLabels,
     ReadApplicationLabel(skyward_app_records::Package),
     ExportApplicationApk(skyward_app_records::Package),
     ReadRootModules,
@@ -2039,7 +2040,7 @@ impl App {
     }
 }
 
-pub(crate) fn application_page_size(t: &Theme) -> usize {
+pub fn application_page_size(t: &Theme) -> usize {
     ((t.m.h as f32 / t.m.dp(72.0)).floor() as usize).clamp(3, 16)
 }
 

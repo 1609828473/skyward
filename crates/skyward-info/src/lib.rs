@@ -600,7 +600,9 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
         // How quickly the charger charges: 0 normally, then fast, flash,
         // turbo and super, which the stock SystemUI all counts quick.
-        quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")?.is_some_and(|k| (1..=4).contains(&k)),
+        // This optional vendor reading must not hide the rest of the battery status.
+        quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")
+            .ok().flatten().is_some_and(|k| (1..=4).contains(&k)),
         plugged,
     }))
 }
@@ -756,6 +758,9 @@ mod tests {
         assert!(!battery(&supplies).unwrap().expect("a battery").quick);
         fs::write(qcom.join("quick_charge_type"), "3\n").unwrap();
         assert!(battery(&supplies).unwrap().expect("a battery").quick, "turbo charging is quick");
+        fs::write(qcom.join("quick_charge_type"), "unknown\n").unwrap();
+        let reading = battery(&supplies).unwrap().expect("battery status survives an invalid quick-charge reading");
+        assert_eq!((reading.level, reading.quick), (96, false));
     }
 
     #[test]

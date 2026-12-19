@@ -197,12 +197,14 @@ impl App {
                 self.state.applications_filter = filter.min(3);
                 self.state.applications_page = 0;
                 self.refresh();
+                return vec![Effect::ReadApplicationPageLabels];
             }
             Action::ApplicationsPage(next) => {
                 let count = self.state.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| application_matches(p, self.state.applications_filter)).count());
                 let last = count.saturating_sub(1) / application_page_size(&self.theme());
                 self.state.applications_page = if next { (self.state.applications_page + 1).min(last) } else { self.state.applications_page.saturating_sub(1) };
                 self.refresh();
+                return vec![Effect::ReadApplicationPageLabels];
             }
             Action::ApplicationInfo(index) => {
                 self.state.remove_application = None;

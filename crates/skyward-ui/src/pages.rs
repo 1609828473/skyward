@@ -4475,7 +4475,7 @@ pub fn applications(cx: &Ctx) -> Frame {
             let last = shown.len().saturating_sub(1) / page_size;
             let page=s.applications_page.min(last);
             let slice: Vec<_> = shown.into_iter().skip(page * page_size).take(page_size).collect();
-            let rows: Vec<Row> = slice.iter().map(|(_,p)| Row::new(p.label.as_deref().unwrap_or(&p.name)).subtitle(&p.name)).collect();
+            let rows: Vec<Row> = slice.iter().map(|(_,p)| if let Some(label) = p.label.as_deref().filter(|label| *label != p.name) { Row::new(label).subtitle(&p.name) } else { Row::new(&p.name) }).collect();
             let list=widgets::list(&mut c,t,f,y,&rows);
             let actions: Vec<Action> = slice.iter().map(|(index,_)| Action::ApplicationInfo(*index)).collect();
             out.extend(hits(&list.rows,&actions)); y=list.bottom;

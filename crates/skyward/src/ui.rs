@@ -1,3 +1,18 @@
+fn open_application_apk(package: &skyward_app_records::Package) -> Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let code = Path::new(&package.code_path);
+    ensure!(code.is_absolute(), "Invalid APK path");
+    let path = if code.extension().is_some_and(|ext| ext == "apk") {
+        code.to_path_buf()
+    } else { code.join("base.apk") }.canonicalize()?;
+    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
+        .iter().any(|root| path.starts_with(root)), "Invalid APK location");
+    let file = fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    ensure!(file.metadata()?.is_file(), "Not a regular APK");
+    Ok(file)
+}
+
 use crate::backup;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
@@ -3119,20 +3134,7 @@ impl Pages<'_> {
                 return Ok(follow);
             }
             Effect::ReadApplicationLabel(package) => {
-                use std::os::unix::fs::OpenOptionsExt;
-                let read = || -> Result<fs::File> {
-                    let code = Path::new(&package.code_path);
-                    ensure!(code.is_absolute(), "Invalid APK path");
-                    let path = if code.extension().is_some_and(|ext| ext == "apk") {
-                        code.to_path_buf()
-                    } else { code.join("base.apk") }.canonicalize()?;
-                    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
-                        .iter().any(|root| path.starts_with(root)), "Invalid APK location");
-                    let file = fs::OpenOptions::new().read(true)
-                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-                    ensure!(file.metadata()?.is_file(), "Not a regular APK");
-                    Ok(file)
-                };
+                let read = || open_application_apk(&package);
                 if self.app.screen() == Screen::ApplicationInfo
                     && self.app.state.applications.as_ref().ok()
                         .and_then(|rows| rows.get(self.app.state.application_selected)) == Some(&package)
@@ -3204,6 +3206,24 @@ impl Pages<'_> {
                 };
                 self.app.report(&message, now);
             }
+            Effect::ReadApplicationPageLabels => {
+                if self.app.screen() == Screen::Applications && self.app.state.data.storage_open() {
+                    let page_size = skyward_ui::app::application_page_size(&self.app.theme());
+                    let filter = self.app.state.applications_filter;
+                    let page = self.app.state.applications_page;
+                    if let Ok(rows) = &mut self.app.state.applications {
+                        for package in rows.iter_mut().filter(|p| skyward_ui::app::application_matches(p, filter))
+                            .skip(page.saturating_mul(page_size)).take(page_size)
+                        {
+                            if package.label.is_none() {
+                                package.label = open_application_apk(package)
+                                    .and_then(skyward_app_records::archive::label_from_apk_file).ok().flatten();
+                            }
+                        }
+                    }
+                    self.app.refresh();
+                }
+            }
             Effect::ReadApplications => {
                 let result = (|| -> Result<Vec<skyward_app_records::Package>> {
                     ensure!(self.app.state.data.storage_open(), "请先解密内部存储 / Unlock data first");
@@ -3224,6 +3244,7 @@ impl Pages<'_> {
                     Ok(rows)
                 })().map_err(|e|format!("{e:#}"));
                 self.app.applications_loaded(result);
+                return Ok(vec![Effect::ReadApplicationPageLabels]);
             }
             Effect::ReadRootModules => {
                 self.app.state.root_modules = if self.app.state.data.storage_open() {
