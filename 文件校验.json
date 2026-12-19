@@ -1,7 +1,7 @@
 {
   "branch": "port/upstream-0.6.1-dada",
   "base_commit": "cc2bd079ae8f68883df3f69331b04b9031dff852",
-  "patch_sha256": "934e0829a67cc27743b63df56ace626da5fdd5271ea879e4db209c37921c41b3",
+  "patch_sha256": "f215c8199a639021df3d974f018a67ba8085bc58d2f3c29720b45f1325da3ec3",
   "files": [
     {
       "path": "Cargo.toml",
@@ -16,27 +16,27 @@
     {
       "path": "crates/skyward-info/src/lib.rs",
       "before": "1cbeee7301f8c9bfa62a46f7fe2b2277c0ffd9d7f84f5f5b38b54aca70575ac8",
-      "after": "bee300a4223e65a615b99658c77f9d68e87fb9be6b28d90234740c8b56bd812d"
+      "after": "b47f321aa41c5ec1d7d0affdccf4665aa37999186eeb0433f74ee169332c1722"
     },
     {
       "path": "crates/skyward-ui/src/pages.rs",
       "before": "833c9b60b011394b2b7d9829a6a225d3082e81a5f8a9ae32550fb247d2ab4d96",
-      "after": "9e133d01895b8db6268e72dfecd46189e5186f57097da51ebf32fdccb868e293"
+      "after": "9f25c9523eb42f3018e57aa6bc554dccc7ae430cedca365dc372fb13bce5a5da"
     },
     {
       "path": "crates/skyward-ui/src/app/act.rs",
       "before": "d50f32d6a2e276c6b1539901be21903a86dfce458db9c14d0f2c9f34dca01947",
-      "after": "1cc53977323eef0b57c78f697eecac85e2723a634b77f24c2c942a12586401ae"
+      "after": "61cc34f37df7ad99d08351d391e89da6ce44834fbb1164c3decfdee5e1f98d7b"
     },
     {
       "path": "crates/skyward-ui/src/app/mod.rs",
       "before": "e4776e658d9b624cfedd0b192d100e38dfe1ae008aebdfdf9874fa68c71de3b0",
-      "after": "254367d0eb7e1bedab886b958ce61d348eeaa056029132c89bb531e24348be9a"
+      "after": "2f0c625d82681b6a532f52cf1339bbae69d8c3e0b0eaa17e45f1d15a3059d51a"
     },
     {
       "path": "crates/skyward/src/ui.rs",
       "before": "1618b79ad5172ce51ee72e864a7355dcd3c6babc60943e66e13f81c661647da5",
-      "after": "7034ca3365a316f8cf7502f37b3f917c9e635da593cb4ca2e3bd9d5be131ecb2"
+      "after": "6b90ee772930648169cbc919fa9f46cef406b40452571ada438ce0a50690b1d5"
     }
   ]
 }

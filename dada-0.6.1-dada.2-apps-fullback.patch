@@ -272,13 +272,6 @@ diff --git a/crates/skyward-info/src/lib.rs b/crates/skyward-info/src/lib.rs
      }
  
      #[test]
-@@ -793,4 +798,4 @@
-         assert!(!said_online(Err(Error::from(ErrorKind::NotFound))).unwrap(), "a supply without the file");
-         assert!(said_online(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "anything else is an error");
-     }
--}
-+}
-\ No newline at end of file
 diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
 --- a/crates/skyward-ui/src/pages.rs
 +++ b/crates/skyward-ui/src/pages.rs
@@ -291,6 +284,13 @@ diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
              let list=widgets::list(&mut c,t,f,y,&rows);
              let actions: Vec<Action> = slice.iter().map(|(index,_)| Action::ApplicationInfo(*index)).collect();
              out.extend(hits(&list.rows,&actions)); y=list.bottom;
+@@ -4707,4 +4707,4 @@
+         r.at = Some(at(0, 200, 400, false));
+         assert_eq!((0..2).map(|k| part_state(Lang::Hant, &r, k)).collect::<Vec<_>>(), ["正在還原 50%", "已驗證"]);
+     }
+-}
+\ No newline at end of file
++}
 diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
 --- a/crates/skyward-ui/src/app/act.rs
 +++ b/crates/skyward-ui/src/app/act.rs
@@ -309,6 +309,13 @@ diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
              }
              Action::ApplicationInfo(index) => {
                  self.state.remove_application = None;
+@@ -1339,4 +1341,4 @@
+         app.act(Action::Open(Screen::Search),1000);
+         assert!(!app.state.application_search);
+     }
+-}
+\ No newline at end of file
++}
 diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
 --- a/crates/skyward-ui/src/app/mod.rs
 +++ b/crates/skyward-ui/src/app/mod.rs
@@ -320,7 +327,7 @@ diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
      ReadApplicationLabel(skyward_app_records::Package),
      ExportApplicationApk(skyward_app_records::Package),
      ReadRootModules,
-@@ -2039,7 +2040,7 @@
+@@ -2039,11 +2040,11 @@
      }
  }
  
@@ -329,6 +336,12 @@ diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
      ((t.m.h as f32 / t.m.dp(72.0)).floor() as usize).clamp(3, 16)
  }
  
+ pub fn application_matches(p: &skyward_app_records::Package, filter: u8) -> bool {
+     use skyward_app_records::Category;
+     match filter { 1 => p.category == Category::User, 2 => p.category == Category::System, 3 => p.category == Category::Unknown, _ => true }
+-}
+\ No newline at end of file
++}
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
@@ -406,3 +419,10 @@ diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
              }
              Effect::ReadRootModules => {
                  self.app.state.root_modules = if self.app.state.data.storage_open() {
+@@ -3889,4 +3910,4 @@
+         assert_eq!(names_in(&one), ["device.txt", "kernel.log"], "only what is chosen, with the phone's details");
+         fs::remove_dir_all(&into).unwrap();
+     }
+-}
+\ No newline at end of file
++}
