@@ -1,0 +1,12 @@
+{
+  "branch": "port/upstream-0.6.1-dada",
+  "base_sha256": "762b7825c2e78c5a6aba647929859f864927dcbea859061bc69fd7e97bb6dcb7",
+  "patch_sha256": "9517fb1553343c8d1cbcf9d9d43f624dc0500aeeee9765ece981cf888e42e32f",
+  "files": [
+    {
+      "path": "crates/skyward-info/src/lib.rs",
+      "before": "762b7825c2e78c5a6aba647929859f864927dcbea859061bc69fd7e97bb6dcb7",
+      "after": "b47f321aa41c5ec1d7d0affdccf4665aa37999186eeb0433f74ee169332c1722"
+    }
+  ]
+}
