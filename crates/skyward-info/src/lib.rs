@@ -150,7 +150,7 @@ pub struct Battery {
     pub voltage: Option<u64>,
     /// A charger charging it quickly, as Xiaomi's Qualcomm phones tell
     /// beside their power supplies.
-    pub quick: bool,
+    pub quick: Option<bool>,
     /// A charger or a computer powers the phone, by cable or wirelessly: a
     /// power supply besides the battery is online.
     pub plugged: bool,
@@ -602,7 +602,7 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         // turbo and super, which the stock SystemUI all counts quick.
         // This optional vendor reading must not hide the rest of the battery status.
         quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")
-            .ok().flatten().is_some_and(|k| (1..=4).contains(&k)),
+            .ok().flatten().and_then(|k| match k { 0 => Some(false), 1..=4 => Some(true), _ => None }),
         plugged,
     }))
 }
@@ -751,16 +751,16 @@ mod tests {
             fs::write(bat.join(name), format!("{value}\n")).unwrap();
         }
         let b = battery(&supplies).unwrap().expect("a battery");
-        assert_eq!((b.level, b.temp, b.quick), (96, Some(377), false), "a phone that does not tell charges as it may");
+        assert_eq!((b.level, b.temp, b.quick), (96, Some(377), None), "a phone that does not tell charges as it may");
         let qcom = class.path().join("qcom-battery");
         fs::create_dir_all(&qcom).unwrap();
         fs::write(qcom.join("quick_charge_type"), "0\n").unwrap();
-        assert!(!battery(&supplies).unwrap().expect("a battery").quick);
+        assert_eq!(battery(&supplies).unwrap().expect("a battery").quick, Some(false));
         fs::write(qcom.join("quick_charge_type"), "3\n").unwrap();
-        assert!(battery(&supplies).unwrap().expect("a battery").quick, "turbo charging is quick");
+        assert_eq!(battery(&supplies).unwrap().expect("a battery").quick, Some(true));
         fs::write(qcom.join("quick_charge_type"), "unknown\n").unwrap();
         let reading = battery(&supplies).unwrap().expect("battery status survives an invalid quick-charge reading");
-        assert_eq!((reading.level, reading.quick), (96, false));
+        assert_eq!((reading.level, reading.quick), (96, None));
     }
 
     #[test]
