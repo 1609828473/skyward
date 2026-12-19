@@ -1,0 +1,122 @@
+--- a/crates/skyward-preview/src/main.rs
++++ b/crates/skyward-preview/src/main.rs
+@@ -2538,7 +2538,7 @@
+             full: Some(6_543_000),
+             voltage: Some(4_442_000),
+             // The recovery has no fast charging handshake with the charger.
+-            quick: false,
++            quick: Some(false),
+             plugged: true,
+         }),
+         slot: Some(Slot::B),
+--- a/crates/skyward-ui/examples/frames.rs
++++ b/crates/skyward-ui/examples/frames.rs
+@@ -362,7 +362,7 @@
+             design: None,
+             full: None,
+             voltage: None,
+-            quick: false,
++            quick: Some(false),
+             plugged: true,
+         }),
+         slot: Some(Slot::B),
+--- a/crates/skyward-ui/src/charge.rs
++++ b/crates/skyward-ui/src/charge.rs
+@@ -54,7 +54,11 @@
+ /// What the charger does to the battery, in the language.
+ fn doing(l: Lang, b: &Battery) -> &'static str {
+     match b.charge {
+-        Charge::Charging if b.quick => l.pick(crate::texts::battery::CHARGING_QUICKLY),
++        Charge::Charging => match b.quick {
++            Some(true) => l.pick(crate::texts::battery::CHARGING_QUICKLY),
++            Some(false) => l.among("普通充电", "一般充電", "Standard charging"),
++            None => l.among("充电中（类型未知）", "充電中（類型未知）", "Charging (type unknown)"),
++        },
+         other => fmt::charge(l, other),
+     }
+ }
+@@ -155,3 +159,31 @@
+     }
+     (top, Field { cell: CELL, cols, rows, rgb })
+ }
++
++
++#[cfg(test)]
++mod charge_type_tests {
++    use super::*;
++    use skyward_info::Charge;
++
++    fn battery(charge: Charge, quick: Option<bool>) -> Battery {
++        Battery { level: 50, charge, temp: None, health: None, cycles: None, design: None, full: None, voltage: None, quick, plugged: charge != Charge::Discharging }
++    }
++
++    #[test]
++    fn charging_type_text_distinguishes_fast_standard_and_unknown() {
++        let l = Lang::ALL[0];
++        let fast = doing(l, &battery(Charge::Charging, Some(true)));
++        assert_ne!(fast, "普通充电");
++        assert_ne!(fast, "充电中（类型未知）");
++        assert_eq!(doing(l, &battery(Charge::Charging, Some(false))), "普通充电");
++        assert_eq!(doing(l, &battery(Charge::Charging, None)), "充电中（类型未知）");
++    }
++
++    #[test]
++    fn other_charge_states_keep_their_original_text() {
++        let l = Lang::ALL[0];
++        assert_eq!(doing(l, &battery(Charge::Discharging, None)), fmt::charge(l, Charge::Discharging));
++        assert_eq!(doing(l, &battery(Charge::Full, None)), fmt::charge(l, Charge::Full));
++    }
++}
+--- a/crates/skyward-ui/src/fmt.rs
++++ b/crates/skyward-ui/src/fmt.rs
+@@ -1267,7 +1267,7 @@
+             design: Some(5_500_000),
+             full: Some(5_095_000),
+             voltage: Some(4_482_000),
+-            quick: false,
++            quick: Some(false),
+             plugged: true,
+         };
+         assert_eq!(level(HANS, &b), "100% · 已充满");
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -12,7 +12,7 @@
+         let battery = info.battery.as_ref();
+         Bar {
+             clock,
+-            battery: battery.map(|b| (b.level, b.charging().then_some(if b.quick { Bolt::Quick } else { Bolt::Charging }))),
++            battery: battery.map(|b| (b.level, b.charging().then_some(if b.quick == Some(true) { Bolt::Quick } else { Bolt::Charging }))),
+             wlan: self.wlan_mark(),
+             data: match self.state.data {
+                 Data::Erased => None,
+@@ -1011,7 +1011,7 @@
+         let mut app = App::new(Screen::Home, W, H, PPD);
+         let bar = app.bar("12:00", &i);
+         assert_eq!((bar.slot, bar.temp, bar.battery), (Some("B"), Some(352), Some((64, Some(Bolt::Charging)))), "the temperature to the tenth");
+-        let quick = DeviceInfo { battery: Some(skyward_info::Battery { quick: true, ..battery_at(64, Charge::Charging) }), ..info() };
++        let quick = DeviceInfo { battery: Some(skyward_info::Battery { quick: Some(true), ..battery_at(64, Charge::Charging) }), ..info() };
+         assert_eq!(app.bar("12:00", &quick).battery, Some((64, Some(Bolt::Quick))), "a quick charger draws the stock bar's quick bolt");
+         let out = DeviceInfo { battery: Some(battery_at(64, Charge::Discharging)), ..info() };
+         assert_eq!(app.bar("12:00", &out).battery, Some((64, None)), "no bolt with the cable out");
+--- a/crates/skyward-ui/src/app/scroll.rs
++++ b/crates/skyward-ui/src/app/scroll.rs
+@@ -429,7 +429,7 @@
+             design: Some(5_500_000),
+             full: Some(5_095_000),
+             voltage: Some(4_200_000),
+-            quick: false,
++            quick: Some(false),
+             plugged: false,
+         };
+         let i = DeviceInfo {
+--- a/crates/skyward-ui/src/app/testing.rs
++++ b/crates/skyward-ui/src/app/testing.rs
+@@ -147,7 +147,7 @@
+ /// unless it discharges.
+ pub(super) fn battery_at(level: u8, charge: Charge) -> skyward_info::Battery {
+     let plugged = charge != Charge::Discharging;
+-    skyward_info::Battery { level, charge, temp: Some(352), health: None, cycles: None, design: None, full: None, voltage: None, quick: false, plugged }
++    skyward_info::Battery { level, charge, temp: Some(352), health: None, cycles: None, design: None, full: None, voltage: None, quick: Some(false), plugged }
+ }
+ 
+ /// The grey of the screen's pixel at (`x`, `y`).

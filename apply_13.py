@@ -1,17 +1,27 @@
-#!/usr/bin/env python3
+import hashlib, json, subprocess
 from pathlib import Path
-import hashlib,json,subprocess,sys
-bundle=Path(__file__).resolve().parent;root=Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip());m=json.loads((bundle/'文件校验13.json').read_text());p=bundle/'charge-state-061-13.patch'
+
+def git(*args):
+    return subprocess.check_output(['git', *args], text=True).strip()
+
 def sha(path):
- if path.is_symlink():raise SystemExit('Symlink refused')
- return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-if sha(p)!=m['patch_sha256']:sys.exit('Patch SHA mismatch')
-if subprocess.check_output(['git','-C',str(root),'branch','--show-current'],text=True).strip()!=m['branch']:sys.exit('Wrong branch')
-if subprocess.check_output(['git','-C',str(root),'status','--porcelain','--untracked-files=no'],text=True).strip():sys.exit('Tracked worktree not clean')
-for x in m['files']:
- q=root/x['path']
- if sha(q)!=x['before']:sys.exit('Baseline mismatch: '+x['path'])
-subprocess.run(['git','-C',str(root),'apply','--check',str(p)],check=True);subprocess.run(['git','-C',str(root),'apply',str(p)],check=True)
-for x in m['files']:
- if sha(root/x['path'])!=x['after']:sys.exit('After SHA mismatch: '+x['path'])
-print('13 applied; charge status distinguishes normal/fast/unknown. No active charging control.')
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+if git('branch', '--show-current') != 'port/upstream-0.6.1-dada' or git('status', '--porcelain'):
+    raise SystemExit('分支不正确或工作区不干净，未应用。')
+checks = json.loads(Path('charge-13.json').read_text())
+patch = Path('charge-13.patch')
+paths = [line[6:] for line in patch.read_text().splitlines() if line.startswith('+++ b/')]
+if len(paths) != 7 or paths != list(checks):
+    raise SystemExit('补丁路径和校验清单不一致。')
+if sha('crates/skyward-info/src/lib.rs') != 'b47f321aa41c5ec1d7d0affdccf4665aa37999186eeb0433f74ee169332c1722':
+    raise SystemExit('电池读取基线不符，未应用。')
+for path, (before, _) in checks.items():
+    if sha(path) != before:
+        raise SystemExit(f'应用前校验不符：{path}')
+subprocess.run(['git', 'apply', '--check', str(patch)], check=True)
+subprocess.run(['git', 'apply', str(patch)], check=True)
+for path, (_, after) in checks.items():
+    if sha(path) != after:
+        raise SystemExit(f'应用后校验不符：{path}；请勿提交。')
+print('13号充电显示补丁：7个文件应用和校验通过。')

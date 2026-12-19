@@ -1,0 +1,30 @@
+{
+  "crates/skyward-preview/src/main.rs": [
+    "e92ef4cb74e58776530afb76e2c24cd12413ebf426650787ccf8fcef7443dce9",
+    "994a883b8d175f0f7ffd8922d8b38a6a0d2b8e4ae442579a2a2e7018e53f0237"
+  ],
+  "crates/skyward-ui/examples/frames.rs": [
+    "90185f6501824ce0bb91e7a08601854573ffbe98e37a0c67d782d5317960ef41",
+    "6c45c017fc32ff391501f5dda468d8389f733c437e479db68ccfed04adbc0617"
+  ],
+  "crates/skyward-ui/src/charge.rs": [
+    "5482fb5d53ebac9a8f439930c1edd518f3453a8dc4a2ac944f1518b89d604b42",
+    "1bfab38c34e7da1f5a4fd343bc28dd8237e8535447f5dd3b265a57f4c1be5b63"
+  ],
+  "crates/skyward-ui/src/fmt.rs": [
+    "de67994f69943518e05f8331c5d9e1dd15c0960a21cd9e6ee7215e2a600363d9",
+    "cc1782be4a6a06f84507d1bc2d8db8026daf36542196231ee7d354c33f2e3045"
+  ],
+  "crates/skyward-ui/src/app/draw.rs": [
+    "5061c21b90dbf5f551830b465277cfc4a845d193dbef0bbfa93494f7d925450a",
+    "71b2f4252eedb8d9710b04adcba4d9dc7620a65c1fc438448a9d380d51ba6b45"
+  ],
+  "crates/skyward-ui/src/app/scroll.rs": [
+    "dfef7639a5ae4c3d8a7dcb2720d7f151e35babdbb887851f78cead35385015cf",
+    "0d2541ed75df7b067dcd415d41242191a0ea854730a25c89c3c21065295df679"
+  ],
+  "crates/skyward-ui/src/app/testing.rs": [
+    "2fc657271f67b9b68c3ff3ad370665fbb85d90989657e4d2776f76fb4400221d",
+    "f735498f99e2f5798b28d33bd731ae8fd8249810de416b1816b5bd166b1a8610"
+  ]
+}
