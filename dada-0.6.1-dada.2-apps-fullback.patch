@@ -1,0 +1,389 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -28,7 +28,7 @@
+ ]
+ 
+ [workspace.package]
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ edition = "2024"
+ license = "AGPL-3.0-or-later"
+ 
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2497,7 +2497,7 @@
+ 
+ [[package]]
+ name = "skyward"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "aes-gcm",
+  "anyhow",
+@@ -2535,7 +2535,7 @@
+ 
+ [[package]]
+ name = "skyward-app-records"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "apk-info-axml",
+@@ -2545,7 +2545,7 @@
+ 
+ [[package]]
+ name = "skyward-backup"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "hex",
+@@ -2560,7 +2560,7 @@
+ 
+ [[package]]
+ name = "skyward-binder"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "libc",
+@@ -2569,7 +2569,7 @@
+ 
+ [[package]]
+ name = "skyward-block"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "hex",
+@@ -2581,7 +2581,7 @@
+ 
+ [[package]]
+ name = "skyward-bootimg"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "abootimg-oxide",
+  "anyhow",
+@@ -2593,7 +2593,7 @@
+ 
+ [[package]]
+ name = "skyward-config"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "serde",
+@@ -2602,7 +2602,7 @@
+ 
+ [[package]]
+ name = "skyward-crypto"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "aes-gcm",
+  "anyhow",
+@@ -2618,7 +2618,7 @@
+ 
+ [[package]]
+ name = "skyward-files"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "libc",
+@@ -2626,7 +2626,7 @@
+ 
+ [[package]]
+ name = "skyward-info"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "libc",
+@@ -2641,7 +2641,7 @@
+ 
+ [[package]]
+ name = "skyward-install"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "abootimg-oxide",
+  "android-sparse-image",
+@@ -2673,7 +2673,7 @@
+ 
+ [[package]]
+ name = "skyward-lp"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "sha2 0.10.9",
+@@ -2682,7 +2682,7 @@
+ 
+ [[package]]
+ name = "skyward-modules"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "libc",
+@@ -2691,7 +2691,7 @@
+ 
+ [[package]]
+ name = "skyward-mtp"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "jiff",
+@@ -2704,7 +2704,7 @@
+ 
+ [[package]]
+ name = "skyward-net"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "aes",
+  "anyhow",
+@@ -2727,7 +2727,7 @@
+ 
+ [[package]]
+ name = "skyward-omapi"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "skyward-binder",
+@@ -2736,7 +2736,7 @@
+ 
+ [[package]]
+ name = "skyward-pack"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -2754,7 +2754,7 @@
+ 
+ [[package]]
+ name = "skyward-preview"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "png",
+@@ -2771,7 +2771,7 @@
+ 
+ [[package]]
+ name = "skyward-programs"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "object",
+@@ -2784,7 +2784,7 @@
+ 
+ [[package]]
+ name = "skyward-sys"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "libc",
+@@ -2793,7 +2793,7 @@
+ 
+ [[package]]
+ name = "skyward-system-init"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "libc",
+@@ -2806,7 +2806,7 @@
+ 
+ [[package]]
+ name = "skyward-systems"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "abootimg-oxide",
+  "anyhow",
+@@ -2825,7 +2825,7 @@
+ 
+ [[package]]
+ name = "skyward-ui"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "ab_glyph",
+  "ab_glyph_rasterizer",
+@@ -2864,7 +2864,7 @@
+ 
+ [[package]]
+ name = "skyward-vab"
+-version = "0.6.1"
++version = "0.6.1-dada.2"
+ dependencies = [
+  "anyhow",
+  "libc",
+diff --git a/crates/skyward-info/src/lib.rs b/crates/skyward-info/src/lib.rs
+--- a/crates/skyward-info/src/lib.rs
++++ b/crates/skyward-info/src/lib.rs
+@@ -600,7 +600,9 @@
+         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
+         // How quickly the charger charges: 0 normally, then fast, flash,
+         // turbo and super, which the stock SystemUI all counts quick.
+-        quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")?.is_some_and(|k| (1..=4).contains(&k)),
++        // This optional vendor reading must not hide the rest of the battery status.
++        quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")
++            .ok().flatten().is_some_and(|k| (1..=4).contains(&k)),
+         plugged,
+     }))
+ }
+@@ -756,6 +758,9 @@
+         assert!(!battery(&supplies).unwrap().expect("a battery").quick);
+         fs::write(qcom.join("quick_charge_type"), "3\n").unwrap();
+         assert!(battery(&supplies).unwrap().expect("a battery").quick, "turbo charging is quick");
++        fs::write(qcom.join("quick_charge_type"), "unknown\n").unwrap();
++        let reading = battery(&supplies).unwrap().expect("battery status survives an invalid quick-charge reading");
++        assert_eq!((reading.level, reading.quick), (96, false));
+     }
+ 
+     #[test]
+@@ -793,4 +798,4 @@
+         assert!(!said_online(Err(Error::from(ErrorKind::NotFound))).unwrap(), "a supply without the file");
+         assert!(said_online(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "anything else is an error");
+     }
+-}
++}
+\ No newline at end of file
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -4475,7 +4475,7 @@
+             let last = shown.len().saturating_sub(1) / page_size;
+             let page=s.applications_page.min(last);
+             let slice: Vec<_> = shown.into_iter().skip(page * page_size).take(page_size).collect();
+-            let rows: Vec<Row> = slice.iter().map(|(_,p)| Row::new(p.label.as_deref().unwrap_or(&p.name)).subtitle(&p.name)).collect();
++            let rows: Vec<Row> = slice.iter().map(|(_,p)| if let Some(label) = p.label.as_deref().filter(|label| *label != p.name) { Row::new(label).subtitle(&p.name) } else { Row::new(&p.name) }).collect();
+             let list=widgets::list(&mut c,t,f,y,&rows);
+             let actions: Vec<Action> = slice.iter().map(|(index,_)| Action::ApplicationInfo(*index)).collect();
+             out.extend(hits(&list.rows,&actions)); y=list.bottom;
+diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -197,12 +197,14 @@
+                 self.state.applications_filter = filter.min(3);
+                 self.state.applications_page = 0;
+                 self.refresh();
++                return vec![Effect::ReadApplicationPageLabels];
+             }
+             Action::ApplicationsPage(next) => {
+                 let count = self.state.applications.as_ref().map_or(0, |rows| rows.iter().filter(|p| application_matches(p, self.state.applications_filter)).count());
+                 let last = count.saturating_sub(1) / application_page_size(&self.theme());
+                 self.state.applications_page = if next { (self.state.applications_page + 1).min(last) } else { self.state.applications_page.saturating_sub(1) };
+                 self.refresh();
++                return vec![Effect::ReadApplicationPageLabels];
+             }
+             Action::ApplicationInfo(index) => {
+                 self.state.remove_application = None;
+diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
+--- a/crates/skyward-ui/src/app/mod.rs
++++ b/crates/skyward-ui/src/app/mod.rs
+@@ -560,6 +560,7 @@
+     DecodeWallpaperPreview(String),
+     StoreImageWallpaper(Option<crate::wallpaper::Wallpaper>),
+     ReadApplications,
++    ReadApplicationPageLabels,
+     ReadApplicationLabel(skyward_app_records::Package),
+     ExportApplicationApk(skyward_app_records::Package),
+     ReadRootModules,
+@@ -2039,7 +2040,7 @@
+     }
+ }
+ 
+-pub(crate) fn application_page_size(t: &Theme) -> usize {
++pub fn application_page_size(t: &Theme) -> usize {
+     ((t.m.h as f32 / t.m.dp(72.0)).floor() as usize).clamp(3, 16)
+ }
+ 
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -1,3 +1,18 @@
++fn open_application_apk(package: &skyward_app_records::Package) -> Result<fs::File> {
++    use std::os::unix::fs::OpenOptionsExt;
++    let code = Path::new(&package.code_path);
++    ensure!(code.is_absolute(), "Invalid APK path");
++    let path = if code.extension().is_some_and(|ext| ext == "apk") {
++        code.to_path_buf()
++    } else { code.join("base.apk") }.canonicalize()?;
++    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
++        .iter().any(|root| path.starts_with(root)), "Invalid APK location");
++    let file = fs::OpenOptions::new().read(true)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
++    ensure!(file.metadata()?.is_file(), "Not a regular APK");
++    Ok(file)
++}
++
+ use crate::backup;
+ use crate::decrypt::{self, Decryptor};
+ use crate::filework;
+@@ -3119,20 +3134,7 @@
+                 return Ok(follow);
+             }
+             Effect::ReadApplicationLabel(package) => {
+-                use std::os::unix::fs::OpenOptionsExt;
+-                let read = || -> Result<fs::File> {
+-                    let code = Path::new(&package.code_path);
+-                    ensure!(code.is_absolute(), "Invalid APK path");
+-                    let path = if code.extension().is_some_and(|ext| ext == "apk") {
+-                        code.to_path_buf()
+-                    } else { code.join("base.apk") }.canonicalize()?;
+-                    ensure!(["/data/app", "/system", "/system_ext", "/product", "/vendor", "/odm", "/oem", "/apex"]
+-                        .iter().any(|root| path.starts_with(root)), "Invalid APK location");
+-                    let file = fs::OpenOptions::new().read(true)
+-                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+-                    ensure!(file.metadata()?.is_file(), "Not a regular APK");
+-                    Ok(file)
+-                };
++                let read = || open_application_apk(&package);
+                 if self.app.screen() == Screen::ApplicationInfo
+                     && self.app.state.applications.as_ref().ok()
+                         .and_then(|rows| rows.get(self.app.state.application_selected)) == Some(&package)
+@@ -3204,6 +3206,24 @@
+                 };
+                 self.app.report(&message, now);
+             }
++            Effect::ReadApplicationPageLabels => {
++                if self.app.screen() == Screen::Applications && self.app.state.data.storage_open() {
++                    let page_size = skyward_ui::app::application_page_size(&self.app.theme());
++                    let filter = self.app.state.applications_filter;
++                    let page = self.app.state.applications_page;
++                    if let Ok(rows) = &mut self.app.state.applications {
++                        for package in rows.iter_mut().filter(|p| skyward_ui::app::application_matches(p, filter))
++                            .skip(page.saturating_mul(page_size)).take(page_size)
++                        {
++                            if package.label.is_none() {
++                                package.label = open_application_apk(package)
++                                    .and_then(skyward_app_records::archive::label_from_apk_file).ok().flatten();
++                            }
++                        }
++                    }
++                    self.app.refresh();
++                }
++            }
+             Effect::ReadApplications => {
+                 let result = (|| -> Result<Vec<skyward_app_records::Package>> {
+                     ensure!(self.app.state.data.storage_open(), "请先解密内部存储 / Unlock data first");
+@@ -3224,6 +3244,7 @@
+                     Ok(rows)
+                 })().map_err(|e|format!("{e:#}"));
+                 self.app.applications_loaded(result);
++                return Ok(vec![Effect::ReadApplicationPageLabels]);
+             }
+             Effect::ReadRootModules => {
+                 self.app.state.root_modules = if self.app.state.data.storage_open() {

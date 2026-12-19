@@ -1,166 +1,42 @@
 {
   "branch": "port/upstream-0.6.1-dada",
-  "patch_sha256": "8222ef6b17b81f128769eb45ed815133395eb494e0f747bb350b96ff1f235ecd",
+  "base_commit": "cc2bd079ae8f68883df3f69331b04b9031dff852",
+  "patch_sha256": "395e5abbcc0d3dccb233c5362e7450ba40ba567e2124308923278fef609bc15d",
   "files": [
     {
-      "path": "crates/skyward/src/ui.rs",
-      "before": "ba445aca6ac716178c8f0543135ba1d97269d4ad8fedb4bed7901a72c95d056c",
-      "after": "c72c054123b2166e761e9f791c8f051e01480924c343349816c636adc19c49e9"
+      "path": "Cargo.toml",
+      "before": "04f0a9bfc5209125ff67bea10255e53401e156ca58d961aecc8eb75b6c41c749",
+      "after": "9bf73f253c1a9c74232fc68ed35de5a7b72b04cc54e3a488855644f6ba5dc5ad"
     },
     {
-      "path": "crates/skyward-app-records/lib.rs",
-      "before": "4d5e96a261f5967841e48a58cbdae546827d3c8c866260480f4651ac1f359970",
-      "after": "832552f29edd41bac93872566934b14b4c2baaf8c95c18eac5137c9d3bcabda1"
+      "path": "Cargo.lock",
+      "before": "0e845744ac727da0ac0f51e3cbbff60ab8a408b5532bcd142b73c440e95e7a92",
+      "after": "2bf8e97d3218dd9fcf35e68f7f9277eeeb873a3a6063e5200ef01dec1833ae87"
     },
     {
-      "path": "crates/skyward-app-records/query.rs",
-      "before": null,
-      "after": "d2c5d7d4828e40427a23c182933b97d2c223e69cd9188a128be6c3e1aa6dcaae"
-    },
-    {
-      "path": "crates/skyward-ui/locales/de.toml",
-      "before": "aaee02f00ee62938607cf5ec30e2c9319e9b2c3d03b8600bbc6c55e73ef95d2a",
-      "after": "1b9e88d478e961f7b9909ede384a46ecb4cd589265e392f64d872a3d6529a2cb"
-    },
-    {
-      "path": "crates/skyward-ui/locales/en.toml",
-      "before": "2159a282a98712055a41b777689f2d1fbacd3868eb18b903d619e4b9077420db",
-      "after": "c5c44e5e8ad1802eb099f05471b8daf678269758a9b0835c9dd360e9b97b65a8"
-    },
-    {
-      "path": "crates/skyward-ui/locales/es.toml",
-      "before": "72506313052af83ad8efa3ec4ab610d4ef8184685b243ce81d8b667734720245",
-      "after": "d5d7f814bd945ea5e16ae1338536f87c61630d491793e87be203e4205d9d3b29"
-    },
-    {
-      "path": "crates/skyward-ui/locales/fr.toml",
-      "before": "4373ff9132e4be38e24ac70c22c5c3b47f10ce1cb8d48b952a40915703cda8c8",
-      "after": "52c539328f0e074549ec42d22eeb1fee967906ee53dcfbdeaf4e4fe29173f693"
-    },
-    {
-      "path": "crates/skyward-ui/locales/id.toml",
-      "before": "cd01a2a4339226e3a8ee1ccd873126c55f09821bf8760b41b6205dcf5db757c4",
-      "after": "d651e7cbbca5fe9a88df804d04b331d4a9439e96fbcbcb213e25821fb10bce2b"
-    },
-    {
-      "path": "crates/skyward-ui/locales/it.toml",
-      "before": "270fd1af0f04856c9e4636bcf7babccb9e916437b5df311f0c9d25a2092d5184",
-      "after": "61638882585eba4343f2d1d1ef528192adaae4a9f7adda9602d955c397c62674"
-    },
-    {
-      "path": "crates/skyward-ui/locales/ja.toml",
-      "before": "fcae266cfa672b73db07a6abebb4567fbb0c0dfe4861aacb49fc9f6e47ff62c9",
-      "after": "e0c0d1083eb5c3a15d71d1d0617bb8c0ace43f546c98b28325170de92e489751"
-    },
-    {
-      "path": "crates/skyward-ui/locales/pl.toml",
-      "before": "4c194708d699f698ceac39078a10e17f02a5b181be6ab705cc58249458d5c476",
-      "after": "20855a3b9606ac598ab5e363d04c7eb050e7cae8fe2ecd4e61d88407af3f08f3"
-    },
-    {
-      "path": "crates/skyward-ui/locales/pt-BR.toml",
-      "before": "10d4d487c98126da717db980a19cd6c4c88e885d461a686e50fe47a9d3512a68",
-      "after": "227754e0ef4c20fdec47c4700cdc92109a5703f1ac35e0bd06f7d2b656d07341"
-    },
-    {
-      "path": "crates/skyward-ui/locales/ru.toml",
-      "before": "6e9caf16d727038e8e44d9a8ccc96fd84c533b5595cc50ca6ae9d2886d8730fa",
-      "after": "cae82256f3711b60ca7fa87bc25b71557dfad6ec18fe1ab5a26a61daeb55c3a9"
-    },
-    {
-      "path": "crates/skyward-ui/locales/tr.toml",
-      "before": "9ee0ad11e9369bd5fc791bd5a331bf5ca49cf9b8cb109d107ce46460717f622e",
-      "after": "20254dad81c2e54bd598b167fc293650b0c99472df3c330b464326e564ecdc6f"
-    },
-    {
-      "path": "crates/skyward-ui/locales/uk.toml",
-      "before": "03c1d0630963b54ef3afd6fea3519b5e0fe2c146a41df5f04a8d42050857fd78",
-      "after": "f139c3839cc7a69ac905624f2966760e9c0717583ede0cf909e4b716c9a4932c"
-    },
-    {
-      "path": "crates/skyward-ui/locales/vi.toml",
-      "before": "2df3dd4b69d28b47025f4b394815f15a9997b36ec94456fdbf1a8aff6368fa72",
-      "after": "ffc9e307b4ad6f3d9417d398830af47cab955c8420f06134703f0a688bda1ea0"
-    },
-    {
-      "path": "crates/skyward-ui/locales/zh-Hans.toml",
-      "before": "4ec83838397892632aebef182567cad6c891cf65efb04b792ada8749b1125d1b",
-      "after": "e8af7ad3f2db2b9963aed570006b24584cd46892d61f2cde537c9868a095ec1b"
-    },
-    {
-      "path": "crates/skyward-ui/locales/zh-Hant.toml",
-      "before": "a3b7fa8d56bb30242654add6b32468748142a9ed7c7b94030bfa5b3951435c79",
-      "after": "2c282c6d2f7bb211077019573eff30749776e54e0b31ab6fe71a851b93188a31"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/act.rs",
-      "before": "16f892c2502998c391cbba84b3e092e6d3789126e697db1a441868c89a8d5c22",
-      "after": "9c042fdb4af6d083ae09c370fc1f30963b9b78e581d821da610f73bd2f6d43d9"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/control_transition.rs",
-      "before": null,
-      "after": "2f717dd043e02de86566921621849a18e5122032cfa24d7d9fec0bd9d217b524"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/draw.rs",
-      "before": "4f10db7814e0720a7deb80d921fd707593992c45cedc6a6189e2f74b0a3f8a98",
-      "after": "08b7c63f075fa3b193d5717fffe8f899bba539e1b75db0481ec5f47267d496dd"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/entry.rs",
-      "before": "1e12fa4bd4f9e3dcbdc8237085bc12f196f27e7e4fafb341fa9705b001748ee1",
-      "after": "83c9770b6374b7418726ac4229ce738314884c77977ba8416087e94c7488b7d7"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/input.rs",
-      "before": "1a5e37a96099687311e7f22b80d716ee354f09bcda04a5d2e9d9aae7cdda7399",
-      "after": "e049700c9c897dd370a95dc6f8ba2c32c71b74d5685d5a87882847dc96f3aca8"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/keys.rs",
-      "before": "4f0e775b1c2548ff9ff3fb632c61ea01c3f1353ef251330dfbf6a8fad315e5cc",
-      "after": "b6e2de8b05c2fce8e59d48203f607d3598a6bdd8f31be119401f36814d9d1ded"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/manager.rs",
-      "before": "703b5337a72808d252a375c7663ef45b7b01363c1576790af19c98ca12e72b6e",
-      "after": "026322abb5293330e9cfd52ae0057e312b0e8ad9198b87dc6a0946bd975f5d1e"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/mod.rs",
-      "before": "2443fc2e408b02abc87f739911f29773923072d3a2fd1fdca695a40edaecf13b",
-      "after": "15db319982dfd3e2028f7f9ad230dcccfd3537fa4ac9ce498030aff0af139163"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/nav.rs",
-      "before": "e6c2c2fa2d334bb7fdc58deb6f21d84b5ed4223af3e2c735165d3b5f26a90a28",
-      "after": "61d484a5852ae5a2a10d9987fa6fdbc3f7b22b74743bfeaecfe5e3fb2e937f2c"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/split.rs",
-      "before": "102e1e7fca4c577e21742b16f3e354d37b39bc7e8a1879f0f4713d323729602c",
-      "after": "ece17a06f09c2fd82e2c1038b046a4e992e156abcfac14756bfa774ee7ac943c"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/state.rs",
-      "before": "6dd520d1219f222bdec637c4f57484479c768da5e37a8c80c89037bd022bcb89",
-      "after": "c9e308e561e02a01e848bba2b93f2c57ccbadace27d716467515ad5ff1332b57"
-    },
-    {
-      "path": "crates/skyward-ui/src/app/testing.rs",
-      "before": "527c52f4bdd590acbc9637d4d79cfb80d2c213f5e4a5ab86e71e7f6c7f5401a3",
-      "after": "5cf185ce029d98fdc2bf651865675b62a32833b867ea15248e8468ae94518ab7"
-    },
-    {
-      "path": "crates/skyward-ui/src/files.rs",
-      "before": "e07c655fabe628ae897c0e687a1af29832631210093a11aadd1c0f3ab30acb65",
-      "after": "da0c9fb54884c457230bb3e6470f3bbc039a44fb8e130f23a7f8f6c7c09d78a9"
+      "path": "crates/skyward-info/src/lib.rs",
+      "before": "1cbeee7301f8c9bfa62a46f7fe2b2277c0ffd9d7f84f5f5b38b54aca70575ac8",
+      "after": "762b7825c2e78c5a6aba647929859f864927dcbea859061bc69fd7e97bb6dcb7"
     },
     {
       "path": "crates/skyward-ui/src/pages.rs",
-      "before": "0d3faeb5cdc8c86a57b2f51acdc03576761fd77e25f322b1477287ef7be2f059",
-      "after": "dbb9db08f4d91ab0af0e30d6fc6fa2f9803381ea0afd52716c8531edc50d3818"
+      "before": "833c9b60b011394b2b7d9829a6a225d3082e81a5f8a9ae32550fb247d2ab4d96",
+      "after": "9e133d01895b8db6268e72dfecd46189e5186f57097da51ebf32fdccb868e293"
+    },
+    {
+      "path": "crates/skyward-ui/src/app/act.rs",
+      "before": "d50f32d6a2e276c6b1539901be21903a86dfce458db9c14d0f2c9f34dca01947",
+      "after": "1cc53977323eef0b57c78f697eecac85e2723a634b77f24c2c942a12586401ae"
+    },
+    {
+      "path": "crates/skyward-ui/src/app/mod.rs",
+      "before": "e4776e658d9b624cfedd0b192d100e38dfe1ae008aebdfdf9874fa68c71de3b0",
+      "after": "254367d0eb7e1bedab886b958ce61d348eeaa056029132c89bb531e24348be9a"
+    },
+    {
+      "path": "crates/skyward/src/ui.rs",
+      "before": "1618b79ad5172ce51ee72e864a7355dcd3c6babc60943e66e13f81c661647da5",
+      "after": "7034ca3365a316f8cf7502f37b3f917c9e635da593cb4ca2e3bd9d5be131ecb2"
     }
   ]
 }
