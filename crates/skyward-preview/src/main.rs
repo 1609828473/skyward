@@ -2538,7 +2538,7 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
             full: Some(6_543_000),
             voltage: Some(4_442_000),
             // The recovery has no fast charging handshake with the charger.
-            quick: false,
+            quick: Some(false),
             plugged: true,
         }),
         slot: Some(Slot::B),

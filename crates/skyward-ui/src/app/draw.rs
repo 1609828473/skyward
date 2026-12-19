@@ -12,7 +12,7 @@ impl App {
         let battery = info.battery.as_ref();
         Bar {
             clock,
-            battery: battery.map(|b| (b.level, b.charging().then_some(if b.quick { Bolt::Quick } else { Bolt::Charging }))),
+            battery: battery.map(|b| (b.level, b.charging().then_some(if b.quick == Some(true) { Bolt::Quick } else { Bolt::Charging }))),
             wlan: self.wlan_mark(),
             data: match self.state.data {
                 Data::Erased => None,
@@ -1011,7 +1011,7 @@ mod tests {
         let mut app = App::new(Screen::Home, W, H, PPD);
         let bar = app.bar("12:00", &i);
         assert_eq!((bar.slot, bar.temp, bar.battery), (Some("B"), Some(352), Some((64, Some(Bolt::Charging)))), "the temperature to the tenth");
-        let quick = DeviceInfo { battery: Some(skyward_info::Battery { quick: true, ..battery_at(64, Charge::Charging) }), ..info() };
+        let quick = DeviceInfo { battery: Some(skyward_info::Battery { quick: Some(true), ..battery_at(64, Charge::Charging) }), ..info() };
         assert_eq!(app.bar("12:00", &quick).battery, Some((64, Some(Bolt::Quick))), "a quick charger draws the stock bar's quick bolt");
         let out = DeviceInfo { battery: Some(battery_at(64, Charge::Discharging)), ..info() };
         assert_eq!(app.bar("12:00", &out).battery, Some((64, None)), "no bolt with the cable out");

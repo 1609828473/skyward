@@ -1267,7 +1267,7 @@ mod tests {
             design: Some(5_500_000),
             full: Some(5_095_000),
             voltage: Some(4_482_000),
-            quick: false,
+            quick: Some(false),
             plugged: true,
         };
         assert_eq!(level(HANS, &b), "100% · 已充满");

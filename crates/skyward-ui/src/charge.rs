@@ -54,7 +54,11 @@ const LINE_INK: Rgba = Rgba { r: 255, g: 255, b: 255, a: 160 };
 /// What the charger does to the battery, in the language.
 fn doing(l: Lang, b: &Battery) -> &'static str {
     match b.charge {
-        Charge::Charging if b.quick => l.pick(crate::texts::battery::CHARGING_QUICKLY),
+        Charge::Charging => match b.quick {
+            Some(true) => l.pick(crate::texts::battery::CHARGING_QUICKLY),
+            Some(false) => l.among("普通充电", "一般充電", "Standard charging"),
+            None => l.among("充电中（类型未知）", "充電中（類型未知）", "Charging (type unknown)"),
+        },
         other => fmt::charge(l, other),
     }
 }
@@ -154,4 +158,32 @@ fn tide(m: &Metrics, level: u8, ms: u64) -> (usize, Field) {
         }
     }
     (top, Field { cell: CELL, cols, rows, rgb })
+}
+
+
+#[cfg(test)]
+mod charge_type_tests {
+    use super::*;
+    use skyward_info::Charge;
+
+    fn battery(charge: Charge, quick: Option<bool>) -> Battery {
+        Battery { level: 50, charge, temp: None, health: None, cycles: None, design: None, full: None, voltage: None, quick, plugged: charge != Charge::Discharging }
+    }
+
+    #[test]
+    fn charging_type_text_distinguishes_fast_standard_and_unknown() {
+        let l = Lang::ALL[0];
+        let fast = doing(l, &battery(Charge::Charging, Some(true)));
+        assert_ne!(fast, "普通充电");
+        assert_ne!(fast, "充电中（类型未知）");
+        assert_eq!(doing(l, &battery(Charge::Charging, Some(false))), "普通充电");
+        assert_eq!(doing(l, &battery(Charge::Charging, None)), "充电中（类型未知）");
+    }
+
+    #[test]
+    fn other_charge_states_keep_their_original_text() {
+        let l = Lang::ALL[0];
+        assert_eq!(doing(l, &battery(Charge::Discharging, None)), fmt::charge(l, Charge::Discharging));
+        assert_eq!(doing(l, &battery(Charge::Full, None)), fmt::charge(l, Charge::Full));
+    }
 }

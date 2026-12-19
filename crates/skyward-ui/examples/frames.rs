@@ -362,7 +362,7 @@ fn info() -> DeviceInfo {
             design: None,
             full: None,
             voltage: None,
-            quick: false,
+            quick: Some(false),
             plugged: true,
         }),
         slot: Some(Slot::B),
