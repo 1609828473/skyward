@@ -1,7 +1,7 @@
 {
   "branch": "port/upstream-0.6.1-dada",
   "base_commit": "cc2bd079ae8f68883df3f69331b04b9031dff852",
-  "patch_sha256": "395e5abbcc0d3dccb233c5362e7450ba40ba567e2124308923278fef609bc15d",
+  "patch_sha256": "934e0829a67cc27743b63df56ace626da5fdd5271ea879e4db209c37921c41b3",
   "files": [
     {
       "path": "Cargo.toml",
@@ -16,7 +16,7 @@
     {
       "path": "crates/skyward-info/src/lib.rs",
       "before": "1cbeee7301f8c9bfa62a46f7fe2b2277c0ffd9d7f84f5f5b38b54aca70575ac8",
-      "after": "762b7825c2e78c5a6aba647929859f864927dcbea859061bc69fd7e97bb6dcb7"
+      "after": "bee300a4223e65a615b99658c77f9d68e87fb9be6b28d90234740c8b56bd812d"
     },
     {
       "path": "crates/skyward-ui/src/pages.rs",
