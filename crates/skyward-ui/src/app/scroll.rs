@@ -430,6 +430,7 @@ mod tests {
             full: Some(5_095_000),
             voltage: Some(4_200_000),
             quick: Some(false),
+            usb_input_tenths: None,
             plugged: false,
         };
         let i = DeviceInfo {

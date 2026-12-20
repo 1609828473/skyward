@@ -151,6 +151,8 @@ pub struct Battery {
     /// A charger charging it quickly, as Xiaomi's Qualcomm phones tell
     /// beside their power supplies.
     pub quick: Option<bool>,
+    /// Estimated wired USB input power in tenths of a watt.
+    pub usb_input_tenths: Option<u16>,
     /// A charger or a computer powers the phone, by cable or wirelessly: a
     /// power supply besides the battery is online.
     pub plugged: bool,
@@ -559,6 +561,18 @@ pub fn battery_now() -> Result<Option<Battery>> {
     battery(Path::new(POWER_SUPPLY))
 }
 
+/// Use the same online USB supply for both readings, in µV and µA.
+fn usb_input_tenths(root: &Path) -> Option<u16> {
+    let usb = root.join("usb");
+    if !online(&usb).ok()? { return None; }
+    let uv = parse_opt::<u64>(usb.join("voltage_now"), "voltage_now").ok().flatten()?;
+    let ua = parse_opt::<u64>(usb.join("current_now"), "current_now").ok().flatten()?;
+    // Reject zero, implausible USB readings and drivers reporting mV/mA.
+    if !(3_000_000..=55_000_000).contains(&uv) || !(1_000..=15_000_000).contains(&ua) { return None; }
+    let tenths = (uv * ua + 50_000_000_000) / 100_000_000_000;
+    (tenths > 0).then_some(tenths as u16)
+}
+
 /// The first power supply whose type is `Battery`; `None` while no fuel-gauge
 /// driver is loaded.
 fn battery(root: &Path) -> Result<Option<Battery>> {
@@ -590,6 +604,7 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         other => bail!("{}: status {other:?}", dir.display()),
     };
     Ok(Some(Battery {
+        usb_input_tenths: if plugged { usb_input_tenths(root) } else { None },
         level: parse(&read(dir.join("capacity"))?, "capacity")?,
         charge,
         temp: parse_opt(dir.join("temp"), "temp")?,
@@ -787,6 +802,22 @@ mod tests {
         supply("ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1", &[("online", "0")]);
         supply("wireless", &[("online", "1")]);
         assert!(battery(&supplies).unwrap().expect("a battery").plugged, "on a wireless charger");
+    }
+
+    #[test]
+    fn usb_input_uses_only_valid_online_usb_readings() {
+        let root = tempfile::tempdir().unwrap();
+        let usb = root.path().join("usb");
+        fs::create_dir(&usb).unwrap();
+        fs::write(usb.join("voltage_now"), "4735000").unwrap();
+        fs::write(usb.join("current_now"), "1294000").unwrap();
+        for (online, current, expected) in [("0", "1294000", None), ("1", "1294000", Some(61)), ("1", "0", None), ("1", "invalid", None)] {
+            fs::write(usb.join("online"), online).unwrap();
+            fs::write(usb.join("current_now"), current).unwrap();
+            assert_eq!(usb_input_tenths(root.path()), expected);
+        }
+        fs::remove_file(usb.join("current_now")).unwrap();
+        assert_eq!(usb_input_tenths(root.path()), None);
     }
 
     #[test]

@@ -254,6 +254,7 @@ pub(crate) fn wrap(c: &Canvas, face: &Face, text: &str, px: f32, max_w: f32) -> 
 /// past it.
 pub struct Bar<'a> {
     pub clock: &'a str,
+    pub usb_input_tenths: Option<u16>,
     pub battery: Option<(u8, Option<Bolt>)>,
     /// The network joined, while it has an address.
     pub wlan: Option<WlanMark>,
@@ -334,7 +335,16 @@ pub fn status_bar(c: &mut Canvas, t: &Theme, f: &Fonts, bar: &Bar, ink: Rgba) {
         left = speed(c, t, f, &fmt::degrees(tenths), "°C", left - gap, cy, ink);
     }
     if let Some(w) = &bar.wlan {
-        speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
+        left = speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
+    }
+    if let Some(power) = bar.usb_input_tenths {
+        let text = format!("{}.{:01} W", power / 10, power % 10);
+        let width = c.text_width(&f.status, &text, m.status_px);
+        let clock_end = m.status_x + c.text_width(&f.status, bar.clock, m.status_px);
+        let x = left - gap - width;
+        if x >= clock_end + gap {
+            c.text(&f.status, &text, x, cy + m.status_px * 0.36, m.status_px, ink, None);
+        }
     }
 }
 
@@ -3327,7 +3337,7 @@ mod tests {
         let f = crate::font::bundled();
         let draw = |mark: WlanMark| {
             let mut c = Canvas::filled(1200, 160, t.pal.bg);
-            let bar = Bar { clock: "01:27", battery: Some((40, Some(Bolt::Charging))), wlan: Some(mark), data: None, slot: None, temp: None };
+            let bar = Bar { usb_input_tenths: None, clock: "01:27", battery: Some((40, Some(Bolt::Charging))), wlan: Some(mark), data: None, slot: None, temp: None };
             status_bar(&mut c, &t, &f, &bar, t.pal.status);
             c
         };
@@ -3365,7 +3375,7 @@ mod tests {
         let f = crate::font::bundled();
         let mut c = Canvas::filled(1200, 160, t.pal.bg);
         let wlan = Some(WlanMark { level: 3, receiving: true, sending: true, speed: "0.00".into(), unit: "KB/s" });
-        let bar = Bar { clock: "01:27", battery: Some((40, None)), wlan, data: Some(false), slot: Some("B"), temp: Some(362) };
+        let bar = Bar { usb_input_tenths: None, clock: "01:27", battery: Some((40, None)), wlan, data: Some(false), slot: Some("B"), temp: Some(362) };
         status_bar(&mut c, &t, &f, &bar, t.pal.status);
         // Runs of inked columns on the bar's right half, those a few pixels
         // apart taken as one mark.
@@ -3437,7 +3447,7 @@ mod tests {
         let f = crate::font::bundled();
         let draw = |kind| {
             let mut c = Canvas::filled(1200, 160, Rgba::rgb(0, 0, 0));
-            let bar = Bar { clock: "01:27", battery: Some((64, Some(kind))), wlan: None, data: None, slot: None, temp: None };
+            let bar = Bar { usb_input_tenths: None, clock: "01:27", battery: Some((64, Some(kind))), wlan: None, data: None, slot: None, temp: None };
             status_bar(&mut c, &t, &f, &bar, t.pal.status);
             c
         };

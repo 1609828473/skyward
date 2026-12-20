@@ -1268,6 +1268,7 @@ mod tests {
             full: Some(5_095_000),
             voltage: Some(4_482_000),
             quick: Some(false),
+            usb_input_tenths: None,
             plugged: true,
         };
         assert_eq!(level(HANS, &b), "100% · 已充满");

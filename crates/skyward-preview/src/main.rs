@@ -2003,7 +2003,7 @@ fn battery_states(f: &Fonts, t: &Theme) -> Canvas {
     for (k, &battery) in states.iter().enumerate() {
         let mut bar = Canvas::new(t.m.w, row);
         bar.clear(t.pal.bg);
-        widgets::status_bar(&mut bar, t, f, &Bar { clock: CLOCK, battery: Some(battery), wlan: None, data: None, slot: None, temp: None }, t.pal.status);
+        widgets::status_bar(&mut bar, t, f, &Bar { usb_input_tenths: None, clock: CLOCK, battery: Some(battery), wlan: None, data: None, slot: None, temp: None }, t.pal.status);
         sheet.put(&bar, (row as usize * k) as i32);
     }
     sheet
@@ -2539,6 +2539,7 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
             voltage: Some(4_442_000),
             // The recovery has no fast charging handshake with the charger.
             quick: Some(false),
+            usb_input_tenths: None,
             plugged: true,
         }),
         slot: Some(Slot::B),

@@ -12,6 +12,7 @@ impl App {
         let battery = info.battery.as_ref();
         Bar {
             clock,
+            usb_input_tenths: battery.and_then(|b| b.usb_input_tenths),
             battery: battery.map(|b| (b.level, b.charging().then_some(if b.quick == Some(true) { Bolt::Quick } else { Bolt::Charging }))),
             wlan: self.wlan_mark(),
             data: match self.state.data {
