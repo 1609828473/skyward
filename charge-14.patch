@@ -1,0 +1,231 @@
+--- a/crates/skyward-info/src/lib.rs
++++ b/crates/skyward-info/src/lib.rs
+@@ -151,6 +151,8 @@
+     /// A charger charging it quickly, as Xiaomi's Qualcomm phones tell
+     /// beside their power supplies.
+     pub quick: Option<bool>,
++    /// Estimated wired USB input power in tenths of a watt.
++    pub usb_input_tenths: Option<u16>,
+     /// A charger or a computer powers the phone, by cable or wirelessly: a
+     /// power supply besides the battery is online.
+     pub plugged: bool,
+@@ -559,6 +561,18 @@
+     battery(Path::new(POWER_SUPPLY))
+ }
+ 
++/// Use the same online USB supply for both readings, in µV and µA.
++fn usb_input_tenths(root: &Path) -> Option<u16> {
++    let usb = root.join("usb");
++    if !online(&usb).ok()? { return None; }
++    let uv = parse_opt::<u64>(usb.join("voltage_now"), "voltage_now").ok().flatten()?;
++    let ua = parse_opt::<u64>(usb.join("current_now"), "current_now").ok().flatten()?;
++    // Reject zero, implausible USB readings and drivers reporting mV/mA.
++    if !(3_000_000..=55_000_000).contains(&uv) || !(1_000..=15_000_000).contains(&ua) { return None; }
++    let tenths = (uv * ua + 50_000_000_000) / 100_000_000_000;
++    (tenths > 0).then_some(tenths as u16)
++}
++
+ /// The first power supply whose type is `Battery`; `None` while no fuel-gauge
+ /// driver is loaded.
+ fn battery(root: &Path) -> Result<Option<Battery>> {
+@@ -590,6 +604,7 @@
+         other => bail!("{}: status {other:?}", dir.display()),
+     };
+     Ok(Some(Battery {
++        usb_input_tenths: if plugged { usb_input_tenths(root) } else { None },
+         level: parse(&read(dir.join("capacity"))?, "capacity")?,
+         charge,
+         temp: parse_opt(dir.join("temp"), "temp")?,
+@@ -790,6 +805,22 @@
+     }
+ 
+     #[test]
++    fn usb_input_uses_only_valid_online_usb_readings() {
++        let root = tempfile::tempdir().unwrap();
++        let usb = root.path().join("usb");
++        fs::create_dir(&usb).unwrap();
++        fs::write(usb.join("voltage_now"), "4735000").unwrap();
++        fs::write(usb.join("current_now"), "1294000").unwrap();
++        for (online, current, expected) in [("0", "1294000", None), ("1", "1294000", Some(61)), ("1", "0", None), ("1", "invalid", None)] {
++            fs::write(usb.join("online"), online).unwrap();
++            fs::write(usb.join("current_now"), current).unwrap();
++            assert_eq!(usb_input_tenths(root.path()), expected);
++        }
++        fs::remove_file(usb.join("current_now")).unwrap();
++        assert_eq!(usb_input_tenths(root.path()), None);
++    }
++
++    #[test]
+     fn a_power_supply_that_cannot_tell_yet_is_taken_as_offline() {
+         use std::io::Error;
+         assert!(said_online(Ok("1\n".into())).unwrap());
+--- a/crates/skyward-preview/src/main.rs
++++ b/crates/skyward-preview/src/main.rs
+@@ -2003,7 +2003,7 @@
+     for (k, &battery) in states.iter().enumerate() {
+         let mut bar = Canvas::new(t.m.w, row);
+         bar.clear(t.pal.bg);
+-        widgets::status_bar(&mut bar, t, f, &Bar { clock: CLOCK, battery: Some(battery), wlan: None, data: None, slot: None, temp: None }, t.pal.status);
++        widgets::status_bar(&mut bar, t, f, &Bar { usb_input_tenths: None, clock: CLOCK, battery: Some(battery), wlan: None, data: None, slot: None, temp: None }, t.pal.status);
+         sheet.put(&bar, (row as usize * k) as i32);
+     }
+     sheet
+@@ -2539,6 +2539,7 @@
+             voltage: Some(4_442_000),
+             // The recovery has no fast charging handshake with the charger.
+             quick: Some(false),
++            usb_input_tenths: None,
+             plugged: true,
+         }),
+         slot: Some(Slot::B),
+--- a/crates/skyward-ui/examples/frames.rs
++++ b/crates/skyward-ui/examples/frames.rs
+@@ -363,6 +363,7 @@
+             full: None,
+             voltage: None,
+             quick: Some(false),
++            usb_input_tenths: None,
+             plugged: true,
+         }),
+         slot: Some(Slot::B),
+--- a/crates/skyward-ui/src/app/draw.rs
++++ b/crates/skyward-ui/src/app/draw.rs
+@@ -12,6 +12,7 @@
+         let battery = info.battery.as_ref();
+         Bar {
+             clock,
++            usb_input_tenths: battery.and_then(|b| b.usb_input_tenths),
+             battery: battery.map(|b| (b.level, b.charging().then_some(if b.quick == Some(true) { Bolt::Quick } else { Bolt::Charging }))),
+             wlan: self.wlan_mark(),
+             data: match self.state.data {
+--- a/crates/skyward-ui/src/app/scroll.rs
++++ b/crates/skyward-ui/src/app/scroll.rs
+@@ -430,6 +430,7 @@
+             full: Some(5_095_000),
+             voltage: Some(4_200_000),
+             quick: Some(false),
++            usb_input_tenths: None,
+             plugged: false,
+         };
+         let i = DeviceInfo {
+--- a/crates/skyward-ui/src/app/testing.rs
++++ b/crates/skyward-ui/src/app/testing.rs
+@@ -147,7 +147,7 @@
+ /// unless it discharges.
+ pub(super) fn battery_at(level: u8, charge: Charge) -> skyward_info::Battery {
+     let plugged = charge != Charge::Discharging;
+-    skyward_info::Battery { level, charge, temp: Some(352), health: None, cycles: None, design: None, full: None, voltage: None, quick: Some(false), plugged }
++    skyward_info::Battery { level, charge, temp: Some(352), health: None, cycles: None, design: None, full: None, voltage: None, quick: Some(false), usb_input_tenths: None, plugged }
+ }
+ 
+ /// The grey of the screen's pixel at (`x`, `y`).
+--- a/crates/skyward-ui/src/charge.rs
++++ b/crates/skyward-ui/src/charge.rs
+@@ -54,11 +54,7 @@
+ /// What the charger does to the battery, in the language.
+ fn doing(l: Lang, b: &Battery) -> &'static str {
+     match b.charge {
+-        Charge::Charging => match b.quick {
+-            Some(true) => l.pick(crate::texts::battery::CHARGING_QUICKLY),
+-            Some(false) => l.among("普通充电", "一般充電", "Standard charging"),
+-            None => l.among("充电中（类型未知）", "充電中（類型未知）", "Charging (type unknown)"),
+-        },
++        Charge::Charging if b.quick == Some(true) => l.pick(crate::texts::battery::CHARGING_QUICKLY),
+         other => fmt::charge(l, other),
+     }
+ }
+@@ -167,17 +163,16 @@
+     use skyward_info::Charge;
+ 
+     fn battery(charge: Charge, quick: Option<bool>) -> Battery {
+-        Battery { level: 50, charge, temp: None, health: None, cycles: None, design: None, full: None, voltage: None, quick, plugged: charge != Charge::Discharging }
++        Battery { level: 50, charge, temp: None, health: None, cycles: None, design: None, full: None, voltage: None, quick, usb_input_tenths: None, plugged: charge != Charge::Discharging }
+     }
+ 
+     #[test]
+     fn charging_type_text_distinguishes_fast_standard_and_unknown() {
+         let l = Lang::ALL[0];
+-        let fast = doing(l, &battery(Charge::Charging, Some(true)));
+-        assert_ne!(fast, "普通充电");
+-        assert_ne!(fast, "充电中（类型未知）");
+-        assert_eq!(doing(l, &battery(Charge::Charging, Some(false))), "普通充电");
+-        assert_eq!(doing(l, &battery(Charge::Charging, None)), "充电中（类型未知）");
++        assert_eq!(doing(l, &battery(Charge::Charging, Some(true))), l.pick(crate::texts::battery::CHARGING_QUICKLY));
++        for quick in [Some(false), None] {
++            assert_eq!(doing(l, &battery(Charge::Charging, quick)), fmt::charge(l, Charge::Charging));
++        }
+     }
+ 
+     #[test]
+@@ -186,4 +181,4 @@
+         assert_eq!(doing(l, &battery(Charge::Discharging, None)), fmt::charge(l, Charge::Discharging));
+         assert_eq!(doing(l, &battery(Charge::Full, None)), fmt::charge(l, Charge::Full));
+     }
+-}
++}
+\ No newline at end of file
+--- a/crates/skyward-ui/src/fmt.rs
++++ b/crates/skyward-ui/src/fmt.rs
+@@ -1268,6 +1268,7 @@
+             full: Some(5_095_000),
+             voltage: Some(4_482_000),
+             quick: Some(false),
++            usb_input_tenths: None,
+             plugged: true,
+         };
+         assert_eq!(level(HANS, &b), "100% · 已充满");
+--- a/crates/skyward-ui/src/widgets.rs
++++ b/crates/skyward-ui/src/widgets.rs
+@@ -254,6 +254,7 @@
+ /// past it.
+ pub struct Bar<'a> {
+     pub clock: &'a str,
++    pub usb_input_tenths: Option<u16>,
+     pub battery: Option<(u8, Option<Bolt>)>,
+     /// The network joined, while it has an address.
+     pub wlan: Option<WlanMark>,
+@@ -334,7 +335,16 @@
+         left = speed(c, t, f, &fmt::degrees(tenths), "°C", left - gap, cy, ink);
+     }
+     if let Some(w) = &bar.wlan {
+-        speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
++        left = speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
++    }
++    if let Some(power) = bar.usb_input_tenths {
++        let text = format!("{}.{:01} W", power / 10, power % 10);
++        let width = c.text_width(&f.status, &text, m.status_px);
++        let clock_end = m.status_x + c.text_width(&f.status, bar.clock, m.status_px);
++        let x = left - gap - width;
++        if x >= clock_end + gap {
++            c.text(&f.status, &text, x, cy + m.status_px * 0.36, m.status_px, ink, None);
++        }
+     }
+ }
+ 
+@@ -3327,7 +3337,7 @@
+         let f = crate::font::bundled();
+         let draw = |mark: WlanMark| {
+             let mut c = Canvas::filled(1200, 160, t.pal.bg);
+-            let bar = Bar { clock: "01:27", battery: Some((40, Some(Bolt::Charging))), wlan: Some(mark), data: None, slot: None, temp: None };
++            let bar = Bar { usb_input_tenths: None, clock: "01:27", battery: Some((40, Some(Bolt::Charging))), wlan: Some(mark), data: None, slot: None, temp: None };
+             status_bar(&mut c, &t, &f, &bar, t.pal.status);
+             c
+         };
+@@ -3365,7 +3375,7 @@
+         let f = crate::font::bundled();
+         let mut c = Canvas::filled(1200, 160, t.pal.bg);
+         let wlan = Some(WlanMark { level: 3, receiving: true, sending: true, speed: "0.00".into(), unit: "KB/s" });
+-        let bar = Bar { clock: "01:27", battery: Some((40, None)), wlan, data: Some(false), slot: Some("B"), temp: Some(362) };
++        let bar = Bar { usb_input_tenths: None, clock: "01:27", battery: Some((40, None)), wlan, data: Some(false), slot: Some("B"), temp: Some(362) };
+         status_bar(&mut c, &t, &f, &bar, t.pal.status);
+         // Runs of inked columns on the bar's right half, those a few pixels
+         // apart taken as one mark.
+@@ -3437,7 +3447,7 @@
+         let f = crate::font::bundled();
+         let draw = |kind| {
+             let mut c = Canvas::filled(1200, 160, Rgba::rgb(0, 0, 0));
+-            let bar = Bar { clock: "01:27", battery: Some((64, Some(kind))), wlan: None, data: None, slot: None, temp: None };
++            let bar = Bar { usb_input_tenths: None, clock: "01:27", battery: Some((64, Some(kind))), wlan: None, data: None, slot: None, temp: None };
+             status_bar(&mut c, &t, &f, &bar, t.pal.status);
+             c
+         };
