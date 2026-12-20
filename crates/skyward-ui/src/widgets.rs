@@ -317,6 +317,16 @@ pub fn status_bar(c: &mut Canvas, t: &Theme, f: &Fonts, bar: &Bar, ink: Rgba) {
     // lock, the slot's badge, the temperature, and leftmost, as the stock
     // bar keeps it, how fast data goes.
     let gap = m.dp(MARK_GAP_DP);
+    if let Some(power) = bar.usb_input_tenths {
+        let text = format!("{}.{:01} W", power / 10, power % 10);
+        let width = c.text_width(&f.status, &text, m.status_px);
+        let clock_end = m.status_x + c.text_width(&f.status, bar.clock, m.status_px);
+        let x = right - gap - width;
+        if x >= clock_end + gap {
+            c.text(&f.status, &text, x, cy + m.status_px * 0.36, m.status_px, ink, None);
+            right = x;
+        }
+    }
     let mut left = right;
     if let Some(w) = &bar.wlan {
         left = wlan_mark(c, t, w, right, cy, ink);
@@ -335,16 +345,7 @@ pub fn status_bar(c: &mut Canvas, t: &Theme, f: &Fonts, bar: &Bar, ink: Rgba) {
         left = speed(c, t, f, &fmt::degrees(tenths), "°C", left - gap, cy, ink);
     }
     if let Some(w) = &bar.wlan {
-        left = speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
-    }
-    if let Some(power) = bar.usb_input_tenths {
-        let text = format!("{}.{:01} W", power / 10, power % 10);
-        let width = c.text_width(&f.status, &text, m.status_px);
-        let clock_end = m.status_x + c.text_width(&f.status, bar.clock, m.status_px);
-        let x = left - gap - width;
-        if x >= clock_end + gap {
-            c.text(&f.status, &text, x, cy + m.status_px * 0.36, m.status_px, ink, None);
-        }
+        speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
     }
 }
 
