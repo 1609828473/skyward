@@ -218,7 +218,7 @@ impl App {
             let bottom = frame.hits.iter().map(|hit| hit.rect.y + hit.rect.h).fold(t.m.content_top, f32::max) + t.m.dp(16.0);
             let layer = frame.canvas.clone();
             out.put(self.control_background.as_ref().expect("background prepared"), 0);
-            let shade = Rgba::rgb(0, 0, 0).with_alpha((60.0 * progress) as u8);
+            let shade = Rgba::rgb(0, 0, 0).with_alpha((84.0 * progress) as u8);
             out.shade_rows(0, out.h, |_, _| shade);
             let offset = (-(bottom + t.m.dp(24.0)) * (1.0 - progress)).round() as i32;
             let base_top = t.m.dp(32.0);
@@ -520,6 +520,7 @@ impl App {
             }
         };
         let frame = self.frame.as_ref().expect("a page is drawn from its frame");
+        let phone_home = screen == Screen::Home && !self.split_active();
         let (_, big, small) = self.titles.as_mut().expect("a page's titles are drawn with it");
         // The row a finger holds darkens as part of the page, under what is
         // laid over the page.
@@ -676,7 +677,10 @@ impl App {
         if frame.back || frame.button.is_some() {
             shine(out, Group::Fixed);
         }
-        let level = view.title;
+        let home_card_overlaps = phone_home
+            && frame.hits.iter().find(|hit| hit.action == Action::Open(Screen::About))
+                .is_some_and(|hit| hit.rect.y + hit.rect.h - offset > m.content_top);
+        let level = if home_card_overlaps { 0.0 } else { view.title };
         let blur = if frame.hero.is_some() { 0.0 } else { (1.0 - level) * m.dp(TITLE_BLUR_DP) };
         draw_faded(out, small, 0.0, 0.0, t.pal.text, level, blur);
         // A list open from a round button lies over all of it.

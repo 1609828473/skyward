@@ -323,8 +323,8 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     let system;
     if active.is_none() {
         let cards = [
-            (l.pick(texts::page::INSTALL), l.among("刷入安装包与镜像", "刷入安裝包與映像", "Packages and images"), GREEN, Icon::Install, Screen::Install),
-            (l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), l.among("保存与还原数据", "儲存與還原資料", "Save and restore"), BLUE, Icon::Backup, Screen::BackupCenter),
+            (l.pick(texts::page::INSTALL), l.among("刷入 ZIP 或镜像", "刷入 ZIP 或映像", "Packages and images"), GREEN, Icon::Install, Screen::Install),
+            (l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), l.among("保存或还原数据", "儲存與還原資料", "Save and restore"), BLUE, Icon::Backup, Screen::BackupCenter),
             (l.among("管理中心", "管理中心", "Management"), l.among("模块 · 文件 · 应用", "模組 · 檔案 · 應用", "Modules · Files · Apps"), PURPLE, Icon::Layers, Screen::ManagementCenter),
             (l.pick(texts::page::REBOOT), l.among("选择启动目标", "選擇啟動目標", "Choose boot target"), ORANGE, Icon::Power, Screen::Reboot),
         ];
@@ -336,8 +336,9 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
             c.fill_round_rect(x, top, width, height, t.m.card_radius, t.pal.card);
             icons::tile(&mut c, t, x + t.m.inner, top + t.m.dp(12.0), color, icon);
             let room = width - t.m.inner * 2.0;
-            c.text_top(&f.label, title, x + t.m.inner, top + t.m.dp(70.0), t.m.label_px, t.pal.text, Some(room));
-            c.text_top(&f.body, note, x + t.m.inner, top + t.m.dp(99.0), t.m.sub_px, t.pal.subtitle, Some(room));
+            let title_px = t.m.label_px * 1.15;
+            c.text_top(&f.label, title, x + t.m.inner, top + t.m.dp(62.0), title_px, t.pal.text, Some(room));
+            c.text_top(&f.body, note, x + t.m.inner, top + t.m.dp(94.0), t.m.sub_px, t.pal.subtitle, Some(room));
             out.push(Hit { rect: Rect::new(x, top, width, height), action: Action::Open(screen) });
         }
         y += height * 2.0 + t.m.card_gap * 2.0;
@@ -4574,7 +4575,7 @@ fn compact_control_center(cx: &Ctx) -> Frame {
         let x = margin + index as f32 * (width + gap);
         let height = t.m.dp(36.0);
         c.fill_round_rect(x, top, width, height, t.m.dp(10.0), t.pal.card);
-        c.text_top(&f.body, label, x + t.m.dp(4.0), top + t.m.dp(8.0), t.m.sub_px, t.pal.text, Some(width - t.m.dp(8.0)));
+        c.text_top(&f.body, label, x + (width - c.text_width(&f.body, label, t.m.sub_px).min(width - t.m.dp(8.0))) / 2.0, top + t.m.dp(8.0), t.m.sub_px, t.pal.text, Some(width - t.m.dp(8.0)));
         hits.push(Hit { rect: Rect::new(x, top, width, height), action });
     }
     let y = top + t.m.dp(44.0);
@@ -4625,12 +4626,18 @@ pub fn control_center(cx: &Ctx) -> Frame {
         } else {
             icons::tile(&mut c,t,icon_x,icon_y,color,icon);
         }
-        c.text_top(&f.body,label,x+t.m.dp(4.0),top+t.m.dp(69.0),t.m.sub_px,t.pal.text,Some(width-t.m.dp(8.0)));
+        let room = width - t.m.dp(8.0);
+        let label_width = c.text_width(&f.body, label, t.m.sub_px).min(room);
+        c.text_top(&f.body, label, x + (width - label_width) / 2.0, top + t.m.dp(60.0), t.m.sub_px, t.pal.text, Some(room));
+        if k == 0 {
+            let status = s.wlan.as_ref().map_or("—", |w| fmt::wlan_value(l, w));
+            let px = t.m.sub_px * 0.85;
+            let status_width = c.text_width(&f.value, status, px).min(room);
+            c.text_top(&f.value, status, x + (width - status_width) / 2.0, top + t.m.dp(79.0), px, t.pal.text, Some(room));
+        }
         out.push(Hit{rect:Rect::new(x,top,width,h),action});
     }
-    let network = s.wlan.as_ref().map_or(l.among("Wi-Fi 不可用", "Wi-Fi 無法使用", "Wi-Fi unavailable").to_string(), |w| fmt::wlan_value(l,w).to_string());
-    c.text_top(&f.value, &network, t.m.margin, top + t.m.dp(102.0), t.m.sub_px, t.pal.value, Some(t.m.w as f32 - 2.0 * t.m.margin));
-    let light=widgets::slider_card(&mut c,t,f,top+t.m.dp(124.0),Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
+    let light=widgets::slider_card(&mut c,t,f,top+t.m.dp(108.0),Caption::Sun,l.pick(texts::settings::SCREEN_BRIGHTNESS),slider_place(s.brightness),None);
     out.push(Hit{rect:light.track,action:Action::Slider(Slider::Brightness)});
     let vibration=widgets::slider_card(&mut c,t,f,light.bottom+t.m.dp(8.0),Caption::Vibrate,l.pick(texts::settings::VIBRATION_INTENSITY),s.vibration,None);
     out.push(Hit{rect:vibration.track,action:Action::Slider(Slider::Vibration)});
