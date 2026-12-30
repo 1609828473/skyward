@@ -299,29 +299,13 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     // On a phone whose WLAN the recovery brings up, the WLAN comes first
     // under the device, as on the stock settings home; with it, where the
     // phone can hold a second system, the two systems.
-    let mut rows = Vec::new();
-    let mut opens = Vec::new();
-    if let Some(w) = &cx.state.wlan {
-        rows.push(Row::new(l.pick(texts::page::WLAN)).icon(BLUE, Icon::Wlan).trail(Trail::Value(fmt::wlan_value(l, w))));
-        opens.push(Action::Open(Screen::Wlan));
-    }
     let starts = systems_value(cx);
-    if cx.state.offers(Screen::Systems) {
-        let row = Row::new(l.pick(texts::page::DUAL_BOOT)).icon(PURPLE, Icon::Systems);
-        rows.push(match &starts {
-            Some(value) => row.trail(Trail::Value(value)),
-            None => row,
-        });
-        opens.push(Action::Open(Screen::Systems));
-    }
-    if !rows.is_empty() {
-        let first_active = opens.iter().position(|open| active.is_some_and(|a| *open == Action::Open(a)));
-        let first = widgets::list_active(&mut c, t, f, y, &rows, first_active);
-        out.extend(hits(&first.rows, &opens));
-        y = first.bottom + t.m.card_gap;
-    }
     let system;
     if active.is_none() {
+        let connections = [
+            cx.state.wlan.as_ref().map(|w| (l.pick(texts::page::WLAN), fmt::wlan_value(l, w), BLUE, Icon::Wlan, Screen::Wlan)),
+            cx.state.offers(Screen::Systems).then_some((l.pick(texts::page::DUAL_BOOT), starts.as_deref().unwrap_or(""), PURPLE, Icon::Systems, Screen::Systems)),
+        ];
         let cards = [
             (l.pick(texts::page::INSTALL), l.among("刷入 ZIP 或镜像", "刷入 ZIP 或映像", "Packages and images"), GREEN, Icon::Install, Screen::Install),
             (l.among("备份 / 恢复", "備份 / 還原", "Backup / Restore"), l.among("保存或还原数据", "儲存與還原資料", "Save and restore"), BLUE, Icon::Backup, Screen::BackupCenter),
@@ -329,19 +313,24 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
             (l.pick(texts::page::REBOOT), l.among("选择启动目标", "選擇啟動目標", "Choose boot target"), ORANGE, Icon::Power, Screen::Reboot),
         ];
         let width = (t.m.w as f32 - t.m.margin * 2.0 - t.m.card_gap) / 2.0;
-        let height = t.m.dp(126.0);
-        for (index, (title, note, color, icon, screen)) in cards.into_iter().enumerate() {
+        let height = t.m.dp(96.0);
+        let connections = connections.into_iter().flatten();
+        let first_rows = connections.clone().count().div_ceil(2);
+        let cards = connections.zip(0..).chain(cards.into_iter().zip(first_rows * 2..));
+        for ((title, note, color, icon, screen), index) in cards {
             let x = t.m.margin + (index % 2) as f32 * (width + t.m.card_gap);
             let top = y + (index / 2) as f32 * (height + t.m.card_gap);
             c.fill_round_rect(x, top, width, height, t.m.card_radius, t.pal.card);
-            icons::tile(&mut c, t, x + t.m.inner, top + t.m.dp(12.0), color, icon);
-            let room = width - t.m.inner * 2.0;
-            let title_px = t.m.label_px * 1.15;
-            c.text_top(&f.label, title, x + t.m.inner, top + t.m.dp(62.0), title_px, t.pal.text, Some(room));
-            c.text_top(&f.body, note, x + t.m.inner, top + t.m.dp(94.0), t.m.sub_px, t.pal.subtitle, Some(room));
+            let inset = t.m.dp(10.0);
+            icons::tile(&mut c, t, x + inset, top + (height - t.m.icon) / 2.0, color, icon);
+            let text_x = x + inset + t.m.icon + t.m.dp(8.0);
+            let room = (x + width - inset - text_x).max(1.0);
+            let title_px = c.fitting(&f.label, title, t.m.label_px * 1.38, room);
+            c.text_top(&f.label, title, text_x, top + t.m.dp(24.0), title_px, t.pal.text, Some(room));
+            c.text_top(&f.body, note, text_x, top + t.m.dp(56.0), t.m.sub_px, t.pal.subtitle, Some(room));
             out.push(Hit { rect: Rect::new(x, top, width, height), action: Action::Open(screen) });
         }
-        y += height * 2.0 + t.m.card_gap * 2.0;
+        y += (height + t.m.card_gap) * (2 + first_rows) as f32;
 
     let utility = widgets::list(&mut c, t, f, y, &[
         Row::new(l.among("壁纸与外观", "桌布與外觀", "Wallpaper and appearance")).icon(PURPLE, Icon::Gear),
@@ -358,6 +347,26 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     ], system_active);
     out.extend(hits(&system.rows, &system_screens.map(Action::Open)));
     } else {
+    let mut rows = Vec::new();
+    let mut opens = Vec::new();
+    if let Some(w) = &cx.state.wlan {
+        rows.push(Row::new(l.pick(texts::page::WLAN)).icon(BLUE, Icon::Wlan).trail(Trail::Value(fmt::wlan_value(l, w))));
+        opens.push(Action::Open(Screen::Wlan));
+    }
+    if cx.state.offers(Screen::Systems) {
+        let row = Row::new(l.pick(texts::page::DUAL_BOOT)).icon(PURPLE, Icon::Systems);
+        rows.push(match &starts {
+            Some(value) => row.trail(Trail::Value(value)),
+            None => row,
+        });
+        opens.push(Action::Open(Screen::Systems));
+    }
+    if !rows.is_empty() {
+        let first_active = opens.iter().position(|open| active.is_some_and(|a| *open == Action::Open(a)));
+        let first = widgets::list_active(&mut c, t, f, y, &rows, first_active);
+        out.extend(hits(&first.rows, &opens));
+        y = first.bottom + t.m.card_gap;
+    }
     let tool_screens = [Screen::Install, Screen::Backup, Screen::Restore, Screen::Mount, Screen::Decrypt];
     let tools_active = active.and_then(|a| tool_screens.iter().position(|&s| s == a));
     let tools = widgets::list_active(&mut c, t, f, y, &[

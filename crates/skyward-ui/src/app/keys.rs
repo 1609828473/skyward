@@ -498,15 +498,16 @@ mod tests {
     fn the_keys_reach_the_last_row_of_a_home_page_grown_by_an_update_notice() {
         let f = fonts();
         let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
-        let mut app = App::new(Screen::Home, W, SNUG, PPD);
+        let height = SNUG - 400;
+        let mut app = App::new(Screen::Home, W, height, PPD);
         let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Settings));
-        assert!(y > SNUG as f32, "below the screen to start with");
+        assert!(y > height as f32, "below the screen to start with");
         light_on(&mut app, &f, &i, Stop::Hit(Action::Open(Screen::Settings)));
         for ms in (0..3000).step_by(8) {
             app.tick(ms);
         }
         let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Settings));
-        assert!(y < SNUG as f32, "the page scrolled the lit row into view");
+        assert!(y < height as f32, "the page scrolled the lit row into view");
         press(&mut app, Key::Power, 3000);
         assert_eq!(app.screen(), Screen::Settings);
     }

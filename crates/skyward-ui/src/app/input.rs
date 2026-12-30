@@ -357,6 +357,7 @@ impl App {
                             Drag::Edge { start: x0 + sidebar_w, from_left: dx > 0.0,
                                 armed: dx.abs() > m.dp(BACK_SWIPE_DP), x: x + sidebar_w, cy: y0 - m.dp(CUE_LIFT_DP) }
                         }
+                        _ if self.screen() == Screen::Home && !split && dx.abs() > slop && dx.abs() > dy.abs() => Drag::Held,
                         // A finger sliding off a choice of a list open
                         // over the page lets the choice go, and the page
                         // under the list stays where it is.

@@ -677,10 +677,7 @@ impl App {
         if frame.back || frame.button.is_some() {
             shine(out, Group::Fixed);
         }
-        let home_card_overlaps = phone_home
-            && frame.hits.iter().find(|hit| hit.action == Action::Open(Screen::About))
-                .is_some_and(|hit| hit.rect.y + hit.rect.h - offset > m.content_top);
-        let level = if home_card_overlaps { 0.0 } else { view.title };
+        let level = if phone_home { 0.0 } else { view.title };
         let blur = if frame.hero.is_some() { 0.0 } else { (1.0 - level) * m.dp(TITLE_BLUR_DP) };
         draw_faded(out, small, 0.0, 0.0, t.pal.text, level, blur);
         // A list open from a round button lies over all of it.
